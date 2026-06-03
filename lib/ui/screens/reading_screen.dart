@@ -1401,14 +1401,39 @@ class _DivinationCard extends StatelessWidget {
     if (ex.containsKey('focus')) {
       lines.add('关注: ${ex["focus"]}');
     }
-    if (lines.isEmpty) return const SizedBox.shrink();
+    // 真太阳时修正提示
+    String? solarLine;
+    final sc = ex['solarCorrection'];
+    if (sc is Map && sc['applied'] == true) {
+      final off = sc['offsetMinutes'] as int;
+      final sign = off >= 0 ? '+' : '';
+      solarLine = '真太阳时: ${sc["effectiveDateTime"]}  '
+          '(${sc["city"]} 修正 $sign$off 分钟)';
+    }
+    if (lines.isEmpty && solarLine == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 4),
-      child: Text(lines.join('  ·  '),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-            height: 1.5,
-          )),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (lines.isNotEmpty)
+            Text(lines.join('  ·  '),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.5,
+                )),
+          if (solarLine != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(solarLine,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.85),
+                    fontStyle: FontStyle.italic,
+                    height: 1.4,
+                  )),
+            ),
+        ],
+      ),
     );
   }
 }

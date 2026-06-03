@@ -19,6 +19,7 @@
 
 import 'package:lunar/lunar.dart';
 import 'divination.dart';
+import 'solar_time.dart';
 
 // 天干: 0=甲 1=乙 2=丙 3=丁 4=戊 5=己 6=庚 7=辛 8=壬 9=癸
 const _ganNames = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
@@ -331,7 +332,7 @@ class ZiWeiEngine extends DivinationEngine {
         InputField(
           key: 'birthplace',
           label: '出生地点',
-          hint: '例: 浙江杭州 (用于真太阳时, 可留空)',
+          hint: '例: 杭州 / Tokyo / 31.23,121.47. 填了会按真太阳时排盘 (时辰会更准), 留空按钟表时间.',
           type: InputFieldType.location,
         ),
         InputField(
@@ -361,13 +362,26 @@ class ZiWeiEngine extends DivinationEngine {
     if (dm == null || tm == null) {
       throw ArgumentError('日期或时辰格式不对');
     }
-    final y = int.parse(dm.group(1)!);
-    final mo = int.parse(dm.group(2)!);
-    final d = int.parse(dm.group(3)!);
-    final hour = int.parse(tm.group(1)!);
-    final minute = int.parse(tm.group(2)!);
+    final yIn = int.parse(dm.group(1)!);
+    final moIn = int.parse(dm.group(2)!);
+    final dIn = int.parse(dm.group(3)!);
+    final hourIn = int.parse(tm.group(1)!);
+    final minuteIn = int.parse(tm.group(2)!);
 
-    // 阳历 → 阴历
+    // 真太阳时修正. birthplace 解不出来就保持原值 (correction.applied=false).
+    final correction = correctFromInputs(
+      year: yIn, month: moIn, day: dIn,
+      hour: hourIn, minute: minuteIn,
+      birthplace: birthplace,
+    );
+    final eff = correction.corrected;
+    final y = eff.year;
+    final mo = eff.month;
+    final d = eff.day;
+    final hour = eff.hour;
+    final minute = eff.minute;
+
+    // 阳历 → 阴历 (用修正后的真太阳时)
     final solar = Solar.fromYmdHms(y, mo, d, hour, minute, 0);
     final lunar = solar.getLunar();
     final lunarMonth = lunar.getMonth().abs(); // 闰月用绝对值
@@ -551,6 +565,16 @@ class ZiWeiEngine extends DivinationEngine {
         'ageNow': ageNow,
         'currentDaXianIdx': currentDaXianIdx,
         'currentDaXianZhi': currentDaXianZhi,
+        'solarCorrection': {
+          'applied': correction.applied,
+          'offsetMinutes': correction.offsetMinutes,
+          'city': correction.city,
+          'note': correction.note,
+          'effectiveDateTime': '${eff.year}-${eff.month.toString().padLeft(2, "0")}-'
+              '${eff.day.toString().padLeft(2, "0")} '
+              '${eff.hour.toString().padLeft(2, "0")}:'
+              '${eff.minute.toString().padLeft(2, "0")}',
+        },
       },
     );
   }
@@ -570,6 +594,13 @@ class ZiWeiEngine extends DivinationEngine {
     buf.writeln('年柱: ${ex["yearGanZhi"]}');
     if ((ex['gender'] as String).isNotEmpty) buf.writeln('性别: ${ex["gender"]}');
     if ((ex['birthplace'] as String).isNotEmpty) buf.writeln('出生地: ${ex["birthplace"]}');
+    final sc = ex['solarCorrection'] as Map?;
+    if (sc != null && sc['applied'] == true) {
+      buf.writeln('排盘所用时间: ${sc["effectiveDateTime"]} (真太阳时, 已按 ${sc["city"]} '
+          '修正 ${sc["offsetMinutes"]} 分钟)');
+    } else if (sc != null && sc['note'] != null) {
+      buf.writeln('排盘所用时间: 用户钟表时间 (${sc["note"]})');
+    }
     buf.writeln();
     buf.writeln('命宫: ${ex["mingPalace"]}');
     buf.writeln('身宫地支: ${ex["shenPalaceZhi"]}');

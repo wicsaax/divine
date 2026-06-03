@@ -13,6 +13,7 @@
 import 'package:lunar/lunar.dart';
 
 import 'divination.dart';
+import 'solar_time.dart';
 
 String _safe(String Function() fn) {
   try {
@@ -77,7 +78,7 @@ class BaziEngine extends DivinationEngine {
         InputField(
           key: 'birthplace',
           label: '出生地点',
-          hint: '例: 浙江杭州 (用于真太阳时, 留空按当地时间)',
+          hint: '例: 杭州 / Tokyo / 31.23,121.47. 填了会按真太阳时排盘, 留空按你填的钟表时间.',
           type: InputFieldType.location,
         ),
         InputField(
@@ -121,8 +122,22 @@ class BaziEngine extends DivinationEngine {
       }
     }
 
-    // 真排盘: 用 lunar 库
-    final solar = Solar.fromYmdHms(y, mo, d, hour, minute, 0);
+    // 真太阳时修正: 只在时辰已知时做 (时辰未知时只用日期, 修正没意义).
+    // 若 birthplace 解不出来 → 维持钟表时间, correction.applied = false.
+    final correction = timeKnown
+        ? correctFromInputs(
+            year: y, month: mo, day: d,
+            hour: hour, minute: minute,
+            birthplace: birthplace,
+          )
+        : SolarCorrection.skip(
+            DateTime(y, mo, d), '时辰未知, 不做真太阳时修正');
+    final eff = correction.corrected;
+
+    // 真排盘: 用 lunar 库 (用修正后的真太阳时, 若没修正就是原值)
+    final solar = timeKnown
+        ? Solar.fromYmdHms(eff.year, eff.month, eff.day, eff.hour, eff.minute, 0)
+        : Solar.fromYmdHms(y, mo, d, 0, 0, 0);
     final lunar = solar.getLunar();
     final ec = lunar.getEightChar();
 
@@ -226,6 +241,19 @@ class BaziEngine extends DivinationEngine {
         'zodiac': zodiac,
         'jieqi': term.isNotEmpty ? term : '',
         'dayMaster': dayMaster,
+        // 真太阳时修正信息: 给 UI/LLM 看 "我们用了什么时间排盘"
+        'solarCorrection': {
+          'applied': correction.applied,
+          'offsetMinutes': correction.offsetMinutes,
+          'city': correction.city,
+          'note': correction.note,
+          'effectiveDateTime': timeKnown
+              ? '${eff.year}-${eff.month.toString().padLeft(2, "0")}-'
+                '${eff.day.toString().padLeft(2, "0")} '
+                '${eff.hour.toString().padLeft(2, "0")}:'
+                '${eff.minute.toString().padLeft(2, "0")}'
+              : '',
+        },
         'pillars': {
           'year': yearGz,
           'month': monthGz,
@@ -259,6 +287,14 @@ class BaziEngine extends DivinationEngine {
     buf.writeln('农历: ${ex["lunarDate"]}  ·  生肖: ${ex["zodiac"]}');
     if ((ex['birthplace'] as String).isNotEmpty) {
       buf.writeln('出生地: ${ex["birthplace"]}');
+    }
+    // 真太阳时修正注明 (让 LLM 知道排盘用的不是用户填的钟表时间, 别误解读)
+    final sc = ex['solarCorrection'] as Map?;
+    if (sc != null && sc['applied'] == true) {
+      buf.writeln('排盘所用时间: ${sc["effectiveDateTime"]} (真太阳时, 已按 ${sc["city"]} '
+          '经度+均时差修正 ${sc["offsetMinutes"]} 分钟)');
+    } else if (sc != null && sc['note'] != null) {
+      buf.writeln('排盘所用时间: 用户钟表时间 (${sc["note"]})');
     }
     if ((ex['gender'] as String).isNotEmpty) {
       buf.writeln('性别: ${ex["gender"]}');

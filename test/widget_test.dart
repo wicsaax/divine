@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:divine/core/astrology_cities.dart';
 import 'package:divine/core/bazi.dart';
 import 'package:divine/core/biblio.dart';
 import 'package:divine/core/dream.dart';
@@ -14,6 +15,7 @@ import 'package:divine/core/numerology.dart';
 import 'package:divine/core/ogham.dart';
 import 'package:divine/core/plum.dart';
 import 'package:divine/core/runes.dart';
+import 'package:divine/core/solar_time.dart';
 import 'package:divine/core/tarot.dart';
 import 'package:divine/core/yesno.dart';
 
@@ -221,6 +223,87 @@ void main() {
       final e = HoroscopeEngine();
       final r = e.perform(variantKey: 'today', inputs: {'sign': '巨蟹座'});
       expect(r.extras['signZh'], '巨蟹座');
+    });
+  });
+
+  group('真太阳时修正', () {
+    test('乌鲁木齐 ~87°E 在 UTC+8 (中心 120°E) → 约 -132 分钟', () {
+      // 经度: 87.6168, 时区中心 120, 差 -32.38°, × 4 = -129.5 min.
+      // 加均时差 (6 月 15 日 EoT ≈ 0 分钟附近), 合计约 -130 min.
+      final urumqi = findCity('乌鲁木齐')!;
+      final c = correctToSolarTime(DateTime(1990, 6, 15, 12, 0), urumqi);
+      expect(c.applied, true);
+      expect(c.city, '乌鲁木齐');
+      // 经度部分约 -129.5
+      expect(c.longitudeMinutes, closeTo(-129.5, 1.0));
+      // 总修正容许 ±3 分钟 (EoT 估算误差)
+      expect(c.offsetMinutes, closeTo(-130, 3));
+    });
+
+    test('杭州 ~120°E 在 UTC+8 (中心 120°E) → 经度部分 ~0, 仅剩 EoT', () {
+      final hz = findCity('杭州')!;
+      final c = correctToSolarTime(DateTime(1990, 6, 15, 12, 0), hz);
+      expect(c.applied, true);
+      expect(c.longitudeMinutes, closeTo(0.6, 1.0));
+      expect(c.offsetMinutes.abs(), lessThan(5));
+    });
+
+    test('马德里 ~-3.7°W 在 UTC+1 (中心 15°E) → 约 -75 分钟', () {
+      // 马德里不在城市库, 用坐标格式
+      final mad = parseLatLon('40.4168,-3.7038,1.0')!;
+      final c = correctToSolarTime(DateTime(1990, 6, 15, 12, 0), mad);
+      expect(c.longitudeMinutes, closeTo(-74.8, 1.0));
+    });
+
+    test('没填出生地 → 不修正', () {
+      final c = correctFromInputs(
+        year: 1990, month: 6, day: 15, hour: 14, minute: 30,
+        birthplace: '',
+      );
+      expect(c.applied, false);
+      expect(c.offsetMinutes, 0);
+      expect(c.corrected, c.original);
+    });
+
+    test('出生地是垃圾字符串 → 不修正, note 解释', () {
+      final c = correctFromInputs(
+        year: 1990, month: 6, day: 15, hour: 14, minute: 30,
+        birthplace: '@#%! 火星',
+      );
+      expect(c.applied, false);
+      expect(c.note, contains('未识别'));
+    });
+
+    test('修正可跨日: 乌鲁木齐 00:30 → 前一天 22:20 左右', () {
+      final urumqi = findCity('乌鲁木齐')!;
+      final c = correctToSolarTime(DateTime(1990, 6, 15, 0, 30), urumqi);
+      // 1990-06-15 00:30 - 130min = 1990-06-14 22:20
+      expect(c.corrected.day, 14);
+      expect(c.corrected.hour, 22);
+      expect(c.corrected.minute, closeTo(20, 3));
+    });
+
+    test('bazi 引擎在填了出生地时把 solarCorrection.applied 标 true', () {
+      final r = BaziEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1990-06-15',
+        'birthtime': '14:30',
+        'birthplace': '杭州',
+        'gender': '男',
+      });
+      final sc = r.extras['solarCorrection'] as Map;
+      expect(sc['applied'], true);
+      expect(sc['city'], '杭州');
+    });
+
+    test('bazi 引擎在没填出生地时不修正', () {
+      final r = BaziEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1990-06-15',
+        'birthtime': '14:30',
+        'gender': '男',
+      });
+      final sc = r.extras['solarCorrection'] as Map;
+      expect(sc['applied'], false);
+      expect(sc['offsetMinutes'], 0);
     });
   });
 }
