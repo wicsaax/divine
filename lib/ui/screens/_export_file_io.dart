@@ -7,7 +7,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cross_file/cross_file.dart';
+// XFile 是 cross_file 的, 但 share_plus 已经 re-export, 直接从这拿就不用加新 dep.
+import 'package:share_plus/share_plus.dart';
 
 Future<XFile> bytesToShareableFile(
   Uint8List bytes, {
