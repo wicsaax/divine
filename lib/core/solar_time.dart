@@ -72,7 +72,8 @@ double _equationOfTimeMinutes(int dayOfYear) {
 
 /// dayOfYear: 1 月 1 日 = 1.
 int _dayOfYear(DateTime dt) {
-  return dt.difference(DateTime(dt.year)).inDays + 1;
+  return DateTime.utc(dt.year, dt.month, dt.day)
+          .difference(DateTime.utc(dt.year)).inDays + 1;
 }
 
 /// 给定钟表时间和城市, 返回修正信息.
@@ -81,17 +82,19 @@ SolarCorrection correctToSolarTime(DateTime clockTime, City? city) {
   if (city == null) {
     return SolarCorrection.skip(clockTime, '未提供/未识别出生地, 按钟表时间排盘');
   }
-  final tzMeridian = city.tzHours * 15.0;
+  final offset = city.offsetAt(clockTime);
+  final tzMeridian = offset.inSeconds / 240.0;
   // 时区中心以东为正; 用户在中心以东 → 真太阳时快于钟表
   final lonOffsetMin = (city.lon - tzMeridian) * 4.0;
   final eotMin = _equationOfTimeMinutes(_dayOfYear(clockTime));
   final totalMin = lonOffsetMin + eotMin;
   // 用 round 避免 0.5 分钟漂移
-  final corrected = clockTime.add(
+  final corrected = birthClock(clockTime.year, clockTime.month, clockTime.day,
+      clockTime.hour, clockTime.minute).add(
     Duration(seconds: (totalMin * 60).round()),
   );
   final sign = totalMin >= 0 ? '+' : '';
-  final note = '${city.name}: 经度 ${city.lon.toStringAsFixed(2)}°, '
+  final note = '${city.name} · ${city.timeZoneLabel(offset)} · 经度 ${city.lon.toStringAsFixed(2)}°, '
       '时区中心 ${tzMeridian.toStringAsFixed(0)}°  →  '
       '修正 $sign${totalMin.toStringAsFixed(1)} 分钟 '
       '(经度 ${lonOffsetMin.toStringAsFixed(1)} + 均时差 ${eotMin.toStringAsFixed(1)})';
@@ -107,7 +110,7 @@ SolarCorrection correctToSolarTime(DateTime clockTime, City? city) {
 }
 
 /// 便捷封装: 给定 ymdhm 和 birthplace 文本, 返回修正结果.
-/// birthplace 可以是城市名 / 别名 / "lat,lon" / "lat,lon,tz" / 空.
+/// birthplace 可以是城市名、别名、坐标或空值。
 SolarCorrection correctFromInputs({
   required int year,
   required int month,
@@ -116,14 +119,17 @@ SolarCorrection correctFromInputs({
   required int minute,
   required String birthplace,
 }) {
-  final clock = DateTime(year, month, day, hour, minute);
+  final clock = birthClock(year, month, day, hour, minute);
   if (birthplace.trim().isEmpty) {
     return SolarCorrection.skip(clock, '未填出生地, 按钟表时间排盘');
   }
   final city = findCity(birthplace) ?? parseLatLon(birthplace);
   if (city == null) {
+    if (birthplace.contains(',')) {
+      throw ArgumentError('坐标或时区格式无效，请填写纬度,经度[,时区或 UTC 小时偏移]');
+    }
     return SolarCorrection.skip(clock,
-        '"$birthplace" 未识别为城市/坐标, 按钟表时间排盘 (可填 "上海" 或 "31.23,121.47")');
+        '"$birthplace" 未识别为城市或坐标，按钟表时间排盘');
   }
   return correctToSolarTime(clock, city);
 }

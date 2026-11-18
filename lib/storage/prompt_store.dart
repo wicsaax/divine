@@ -53,9 +53,11 @@ class PromptStore extends ChangeNotifier {
   final Map<String, String?> _activeByEngine = {};
   bool _loaded = false;
 
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load({bool reload = false}) async {
+    if (_loaded && !reload) return;
     final prefs = await SharedPreferences.getInstance();
+    _all.clear();
+    _activeByEngine.clear();
     final raw = prefs.getString(_kPromptsKey);
     if (raw != null && raw.isNotEmpty) {
       try {

@@ -12,6 +12,7 @@
 
 import 'package:lunar/lunar.dart';
 
+import 'astrology_cities.dart';
 import 'divination.dart';
 import 'solar_time.dart';
 
@@ -78,7 +79,7 @@ class BaziEngine extends DivinationEngine {
         InputField(
           key: 'birthplace',
           label: '出生地点',
-          hint: '例: 杭州 / Tokyo / 31.23,121.47. 填了会按真太阳时排盘, 留空按你填的钟表时间.',
+          hint: '例：杭州 / Tokyo / 31.23,121.47。留空按钟表时间。',
           type: InputFieldType.location,
         ),
         InputField(
@@ -114,12 +115,11 @@ class BaziEngine extends DivinationEngine {
     int hour = 0, minute = 0;
     bool timeKnown = false;
     if (birthtime.isNotEmpty) {
-      final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(birthtime);
-      if (tm != null) {
-        hour = int.parse(tm.group(1)!);
-        minute = int.parse(tm.group(2)!);
-        timeKnown = true;
-      }
+      final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})$').firstMatch(birthtime);
+      if (tm == null) throw ArgumentError('时辰格式不对，请用 HH:MM');
+      hour = int.parse(tm.group(1)!);
+      minute = int.parse(tm.group(2)!);
+      timeKnown = true;
     }
 
     // 真太阳时修正: 只在时辰已知时做 (时辰未知时只用日期, 修正没意义).
@@ -131,7 +131,7 @@ class BaziEngine extends DivinationEngine {
             birthplace: birthplace,
           )
         : SolarCorrection.skip(
-            DateTime(y, mo, d), '时辰未知, 不做真太阳时修正');
+            birthClock(y, mo, d, 0, 0), '时辰未知, 不做真太阳时修正');
     final eff = correction.corrected;
 
     // 真排盘: 用 lunar 库 (用修正后的真太阳时, 若没修正就是原值)

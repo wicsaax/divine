@@ -22,8 +22,9 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  late Future<List<ReadingRecord>> _future = HistoryStore.loadAll();
-  final _dateFmt = DateFormat('MM-dd HH:mm');
+  late Future<List<ReadingRecord>> _future = HistoryStore.instance.loadAll();
+  final _dateFmt = DateFormat('yyyy-MM-dd HH:mm');
+  DateTime? _dateFilter;
   final _searchCtl = TextEditingController();
   String _searchQuery = '';
   String? _engineFilter; // null = 全部
@@ -34,8 +35,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   final Set<String> _selectedIds = {};
 
   Future<void> _refresh() async {
-    setState(() => _future = HistoryStore.loadAll());
-    await _future;
+    if (!mounted) return;
+    setState(() => _future = HistoryStore.instance.loadAll());
+    try {
+      await _future;
+    } catch (_) {
+      // FutureBuilder shows the retry action.
+    }
   }
 
   Future<void> _openDetail(ReadingRecord rec) async {
@@ -67,7 +73,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       ),
     );
     if (ok == true) {
-      await HistoryStore.clear();
+      await HistoryStore.instance.clear();
       _refresh();
     }
   }
@@ -76,7 +82,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   bool _matches(ReadingRecord r, String q) {
     if (q.isEmpty) return true;
     final lower = q.toLowerCase();
-    if (r.question.toLowerCase().contains(lower)) return true;
+    if (r.question.toLowerCase().contains(lower) ||
+        r.journalNote.toLowerCase().contains(lower)) {
+      return true;
+    }
     if (r.engineName.toLowerCase().contains(lower)) return true;
     if (r.result.variantName.toLowerCase().contains(lower)) return true;
     for (final t in r.tags) {
@@ -90,10 +99,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   List<ReadingRecord> _filter(List<ReadingRecord> all) {
     return all.where((r) {
+      if (_dateFilter != null && !DateUtils.isSameDay(r.ts.toLocal(), _dateFilter)) {
+        return false;
+      }
       if (_engineFilter != null && r.engineId != _engineFilter) return false;
       if (_tagFilter.isNotEmpty && !r.tags.any(_tagFilter.contains)) return false;
       return _matches(r, _searchQuery);
     }).toList();
+  }
+
+  Future<void> _pickDate(List<ReadingRecord> records) async {
+    final latest = records.first.ts.toLocal();
+    final earliest = records.last.ts.toLocal();
+    final selected = _dateFilter;
+    final initial = selected != null &&
+        !selected.isBefore(DateUtils.dateOnly(earliest)) &&
+        !selected.isAfter(latest) ? selected : latest;
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: earliest,
+      lastDate: latest,
+    );
+    if (date != null && mounted) setState(() => _dateFilter = date);
   }
 
   /// 单条 record → 纯文本 (无 Markdown 语法). 用缩进 + 分隔线分块, 通用文本编辑器/邮件都好读.
@@ -107,6 +135,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
     buf.writeln('引擎: ${r.engineName} / ${r.result.variantName}');
     if (r.question.isNotEmpty) {
       buf.writeln('问题: ${r.question}');
+    }
+    if (r.journalNote.isNotEmpty) {
+      buf.writeln(S.t('daily.journal'));
+      buf.writeln(r.journalNote);
     }
     if (r.tags.isNotEmpty) {
       buf.writeln('标签: ${r.tags.join(", ")}');
@@ -371,6 +403,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
       body: FutureBuilder<List<ReadingRecord>>(
         future: _future,
         builder: (ctx, snap) {
+          if (snap.hasError) {
+            return Center(child: TextButton(
+              onPressed: _refresh,
+              child: Text(S.t('history.load_failed')),
+            ));
+          }
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -463,6 +501,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     _filterChip(S.t('history.all'), _engineFilter == null,
                         () => setState(() => _engineFilter = null),
                         count: all.length),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InputChip(
+                        avatar: const Icon(Icons.calendar_today_outlined, size: 16),
+                        label: Text(_dateFilter == null
+                            ? S.t('history.pick_date')
+                            : DateFormat('yyyy-MM-dd').format(_dateFilter!)),
+                        onPressed: () => _pickDate(all),
+                        onDeleted: _dateFilter == null ? null :
+                            () => setState(() => _dateFilter = null),
+                      ),
+                    ),
                     ...usedEngines.map((e) => _filterChip(
                           '${e.emoji} ${e.nameZh}',
                           _engineFilter == e.id,
@@ -616,7 +666,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: Text(emoji, style: const TextStyle(fontSize: 22)),
             ),
       title: Text(
-        rec.question.isEmpty ? '(无具体问题)' : rec.question,
+        rec.isDailyTarot ? S.t('daily.title') :
+            rec.question.isEmpty ? '(无具体问题)' : rec.question,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.bodyMedium?.copyWith(
@@ -632,12 +683,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Text(
-              '${rec.engineName}  ·  ${_dateFmt.format(rec.ts)}\n$summary',
+              '${rec.engineName}  ·  ${_dateFmt.format(rec.ts.toLocal())}\n$summary',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
             ),
           ),
+          if (rec.journalNote.isNotEmpty)
+            Text(rec.journalNote, maxLines: 1, overflow: TextOverflow.ellipsis),
           if (rec.tags.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -702,7 +755,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             false;
       },
       onDismissed: (_) async {
-        await HistoryStore.deleteById(rec.id);
+        await HistoryStore.instance.deleteById(rec.id);
         _refresh();
       },
       child: tile,

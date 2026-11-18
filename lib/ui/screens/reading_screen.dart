@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -46,6 +48,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
   late String _variantKey = widget.engine.defaultVariantKey;
   final _questionCtl = TextEditingController();
   final _followupCtl = TextEditingController();
+  final _journalCtl = TextEditingController();
   final _scrollCtl = ScrollController();
   late final Map<String, TextEditingController> _inputCtls = {
     for (final f in widget.engine.inputs) f.key: TextEditingController(),
@@ -58,6 +61,11 @@ class _ReadingScreenState extends State<ReadingScreen> {
   String _streamingReasoning = '';
   String? _error;
   bool _saved = false;
+  int _saveRevision = 0;
+  bool _drawing = false;
+  bool _writingJournal = false;
+  String _journalNote = '';
+  Completer<void>? _streamAbort;
   String? _recordId;        // 同一次 reading 反复保存用同一个 id (避免历史里重复)
   List<String> _tags = [];
   bool _autoScroll = true;  // 用户在底部时为 true; 手动上滑后为 false 直到回到底部
@@ -65,6 +73,8 @@ class _ReadingScreenState extends State<ReadingScreen> {
   late bool _manualMode = widget.engine.supportsManualInput;
   /// 手抽模式下用户选/填的字段值, 由 manualFields(variantKey) 的 key 索引.
   final Map<String, String> _manualSelections = {};
+
+  bool get _isDaily => widget.replay?.isDailyTarot == true;
 
   Color get _accent => widget.engine.accentColorHex != null
       ? Color(widget.engine.accentColorHex!)
@@ -81,6 +91,8 @@ class _ReadingScreenState extends State<ReadingScreen> {
       _saved = true;
       _recordId = widget.replay!.id;
       _tags = List.of(widget.replay!.tags);
+      _journalNote = widget.replay!.journalNote;
+      _journalCtl.text = _journalNote;
     }
     _resetManualDefaults();
   }
@@ -99,9 +111,14 @@ class _ReadingScreenState extends State<ReadingScreen> {
 
   @override
   void dispose() {
-    _autoSaveIfNeeded();
+    if (_streaming) {
+      _keepPartialResponse();
+      unawaited(_saveReading());
+      _streamAbort?.complete();
+    }
     _questionCtl.dispose();
     _followupCtl.dispose();
+    _journalCtl.dispose();
     _scrollCtl.dispose();
     for (final c in _inputCtls.values) {
       c.dispose();
@@ -109,21 +126,57 @@ class _ReadingScreenState extends State<ReadingScreen> {
     super.dispose();
   }
 
-  void _autoSaveIfNeeded() {
-    if (_saved) return;
-    if (_result == null) return;
-    if (!AppSettings.instance.saveHistory) return; // 用户关了历史保存
-    _recordId ??= DateTime.now().microsecondsSinceEpoch.toString();
-    HistoryStore.append(ReadingRecord(
+  Future<bool> _saveReading({bool explicit = false}) async {
+    final result = _result;
+    if (result == null || (!explicit && !AppSettings.instance.saveHistory)) {
+      return false;
+    }
+    final revision = ++_saveRevision;
+    _recordId ??= result.drawnAt.microsecondsSinceEpoch.toString();
+    final record = ReadingRecord(
       id: _recordId!,
+      ts: widget.replay?.ts ?? result.drawnAt,
       engineId: widget.engine.id,
       engineName: widget.engine.nameZh,
       question: _questionCtl.text.trim(),
-      result: _result!,
-      messages: _messages,
-      tags: _tags,
-    ));
-    _saved = true;
+      result: result,
+      messages: List.of(_messages),
+      tags: List.of(_tags),
+      journalNote: _journalNote,
+    );
+    try {
+      await HistoryStore.instance.append(record);
+      if (mounted && revision == _saveRevision) setState(() => _saved = true);
+      return true;
+    } catch (_) {
+      if (mounted && revision == _saveRevision) {
+        _showMessage('history.save_failed');
+      }
+      return false;
+    }
+  }
+
+  Future<void> _saveJournal() async {
+    if (_writingJournal) return;
+    FocusScope.of(context).unfocus();
+    final previous = _journalNote;
+    setState(() {
+      _writingJournal = true;
+      _journalNote = _journalCtl.text.trim();
+    });
+    final saved = await _saveReading(explicit: true);
+    if (!mounted) return;
+    setState(() {
+      _writingJournal = false;
+      if (!saved) _journalNote = previous;
+    });
+    if (saved) _showMessage('daily.journal_saved');
+  }
+
+  void _showMessage(String key) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(S.t(key))),
+    );
   }
 
   Future<void> _pickProfile() async {
@@ -156,79 +209,58 @@ class _ReadingScreenState extends State<ReadingScreen> {
   }
 
   Future<void> _startReading() async {
-    if (_streaming) return;
-    final err = _validateInputs();
-    if (err != null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+    final error = _validateInputs();
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
       return;
     }
-    HapticFeedback.mediumImpact();
-    // 把用户的"问题"也作为 input 传给 engine, 引擎可选择性使用
-    // (例如周公解梦字典模式需要拿到梦境描述来扫关键词).
     final inputs = {
-      for (final e in _inputCtls.entries) e.key: e.value.text.trim(),
+      for (final entry in _inputCtls.entries) entry.key: entry.value.text.trim(),
       'question': _questionCtl.text.trim(),
     };
-
-    DivinationResult result;
-    try {
-      result = await Future.value(
-        widget.engine.perform(variantKey: _variantKey, inputs: inputs),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-      return;
-    }
-    if (!mounted) return;
-
-    setState(() {
-      _result = result;
-      _messages.clear();
-      _error = null;
-      _saved = false;
-    });
-
-    // 该次结果若没有结构化条目, 抽完直接走 LLM (前提是 LLM 已配置).
-    // 有结构化条目就停下来, 等用户点"解读"才调 LLM (允许零成本玩占卜).
-    if (result.items.isEmpty && widget.config.isReady) {
-      await _interpret();
-    }
+    await _draw(() => widget.engine.perform(variantKey: _variantKey, inputs: inputs),
+        interpretEmptyResult: true);
   }
 
-  /// 手抽模式: 用户已经在本地抽完牌/起完卦, 填了字段, 直接组装 result 再走 LLM 解读.
-  /// 与 _startReading 的区别: 用户的意图就是"让 AI 解读我抽到的", 所以 LLM 已配则自动调.
-  Future<void> _startManualReading() async {
-    if (_streaming) return;
-    HapticFeedback.mediumImpact();
-    DivinationResult result;
-    try {
-      result = await Future.value(
-        widget.engine.performManual(
+  Future<void> _startManualReading() => _draw(
+        () => widget.engine.performManual(
           variantKey: _variantKey,
           selections: Map.of(_manualSelections),
         ),
       );
-    } catch (e) {
+
+  Future<void> _draw(
+    FutureOr<DivinationResult> Function() draw, {
+    bool interpretEmptyResult = false,
+  }) async {
+    if (_drawing || _streaming) return;
+    setState(() => _drawing = true);
+    HapticFeedback.mediumImpact();
+    try {
+      final result = await draw();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-      return;
-    }
-    if (!mounted) return;
-    setState(() {
-      _result = result;
-      _messages.clear();
-      _error = null;
-      _saved = false;
-    });
-    if (widget.config.isReady) {
-      await _interpret();
+      setState(() {
+        _result = result;
+        _messages.clear();
+        _error = null;
+        _saved = false;
+      });
+      unawaited(_saveReading());
+      if (interpretEmptyResult && result.items.isEmpty && widget.config.isReady) {
+        await _interpret();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _drawing = false);
     }
   }
 
   /// 点"解读"或必须 LLM 引擎抽完后调用. 把 result + question 喂给 LLM 流式输出.
   Future<void> _interpret() async {
-    if (_streaming || _result == null) return;
+    if (_streaming || _writingJournal || _result == null) return;
     final question = _questionCtl.text.trim();
     final userPrompt = widget.engine.buildUserPrompt(
       question: question,
@@ -247,7 +279,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
   }
 
   Future<void> _sendFollowup() async {
-    if (_streaming) return;
+    if (_streaming || _writingJournal || !widget.config.isReady) return;
     final text = _followupCtl.text.trim();
     if (text.isEmpty) return;
     _followupCtl.clear();
@@ -259,75 +291,73 @@ class _ReadingScreenState extends State<ReadingScreen> {
   }
 
   Future<void> _runStream() async {
+    if (_streaming || _writingJournal || !widget.config.isReady) return;
     final liveStreaming = AppSettings.instance.streaming;
+    final abort = Completer<void>();
+    _streamAbort = abort;
     setState(() {
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
       _error = null;
+      _saved = false;
     });
     _scrollToBottom();
-    final contentBuf = StringBuffer();
-    final reasoningBuf = StringBuffer();
     try {
       final stream = LLMClient.streamChat(
         widget.config,
-        _messages
-            .map((m) => {'role': m.role, 'content': m.content})
-            .toList(),
+        _messages.map((m) => {'role': m.role, 'content': m.content}).toList(),
+        abortTrigger: abort.future,
       );
       await for (final chunk in stream) {
+        if (!mounted) return;
         if (chunk.type == LLMChunkType.reasoning) {
-          reasoningBuf.write(chunk.text);
-          // 用户关了流式 → 不实时刷新 UI, 等结束一次性显示
-          if (liveStreaming) {
-            setState(() => _streamingReasoning = reasoningBuf.toString());
-          }
+          _streamingReasoning += chunk.text;
         } else {
-          contentBuf.write(chunk.text);
-          if (liveStreaming) {
-            setState(() => _streamingText = contentBuf.toString());
-          }
+          _streamingText += chunk.text;
         }
-        if (liveStreaming) _scrollToBottom();
+        if (liveStreaming) {
+          setState(() {});
+          _scrollToBottom();
+        }
       }
-      setState(() {
-        _messages.add(ChatMessage(
-          role: 'assistant',
-          content: contentBuf.toString(),
-          reasoning: reasoningBuf.toString(),
-        ));
-        _streaming = false;
-        _streamingText = '';
-        _streamingReasoning = '';
-        _saved = false;
-      });
-      _scrollToBottom();
-    } catch (e) {
-      // 流被打断: 保留已经收到的部分, 标记 interrupted, 用户可以点"继续"
-      final partial = contentBuf.toString();
-      final partialReasoning = reasoningBuf.toString();
-      setState(() {
-        if (partial.isNotEmpty || partialReasoning.isNotEmpty) {
-          _messages.add(ChatMessage(
-            role: 'assistant',
-            content: partial,
-            reasoning: partialReasoning,
-            interrupted: true,
-          ));
-        }
-        _streaming = false;
-        _streamingText = '';
-        _streamingReasoning = '';
-        _error = e.toString();
-        _saved = false;
-      });
+      if (!mounted) return;
+      _messages.add(ChatMessage(
+        role: 'assistant',
+        content: _streamingText,
+        reasoning: _streamingReasoning,
+      ));
+    } catch (error) {
+      if (!mounted) return;
+      _keepPartialResponse();
+      _error = error.toString();
+    } finally {
+      _streamAbort = null;
+      if (mounted) {
+        setState(() {
+          _streaming = false;
+          _streamingText = '';
+          _streamingReasoning = '';
+        });
+        unawaited(_saveReading());
+        _scrollToBottom();
+      }
     }
+  }
+
+  void _keepPartialResponse() {
+    if (_streamingText.isEmpty && _streamingReasoning.isEmpty) return;
+    _messages.add(ChatMessage(
+      role: 'assistant',
+      content: _streamingText,
+      reasoning: _streamingReasoning,
+      interrupted: true,
+    ));
   }
 
   /// 续传: 给 LLM 一条 user 指令"继续刚才的回答", 让它接着说.
   Future<void> _continueInterrupted() async {
-    if (_streaming) return;
+    if (_streaming || _writingJournal || !widget.config.isReady) return;
     // 已经在 _messages 末尾有一条 interrupted 的 assistant. 直接发"请继续".
     setState(() {
       _messages.add(const ChatMessage(
@@ -376,13 +406,16 @@ class _ReadingScreenState extends State<ReadingScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final inset = _isDaily
+        ? ((MediaQuery.sizeOf(context).width - 720) / 2).clamp(16.0, double.infinity)
+        : 16.0;
     return Scaffold(
       appBar: AppBar(
         title: Row(
           children: [
             Text(widget.engine.emoji, style: const TextStyle(fontSize: 22)),
             const SizedBox(width: 8),
-            Text(widget.engine.nameZh),
+            Text(_isDaily ? S.t('daily.title') : widget.engine.nameZh),
           ],
         ),
         actions: [
@@ -391,12 +424,9 @@ class _ReadingScreenState extends State<ReadingScreen> {
               tooltip: S.t('btn.save'),
               onPressed: _saved
                   ? null
-                  : () {
-                      _autoSaveIfNeeded();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(S.t('reading.saved'))),
-                      );
-                      setState(() {});
+                  : () async {
+                      final saved = await _saveReading(explicit: true);
+                      if (saved && mounted) _showMessage('reading.saved');
                     },
               icon: Icon(_saved ? Icons.bookmark : Icons.bookmark_outline),
             ),
@@ -411,7 +441,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
                   onNotification: _onScroll,
                   child: ListView(
                     controller: _scrollCtl,
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.symmetric(horizontal: inset, vertical: 16),
                     children: _buildContent(theme),
                   ),
                 ),
@@ -445,6 +475,10 @@ class _ReadingScreenState extends State<ReadingScreen> {
     } else {
       widgets.add(_DivinationCard(engine: widget.engine, result: _result!));
       widgets.add(const SizedBox(height: 12));
+      if (_isDaily) {
+        widgets.add(_buildJournal(theme));
+        widgets.add(const SizedBox(height: 12));
+      }
       widgets.add(_TagEditor(
         tags: _tags,
         accent: _accent,
@@ -453,6 +487,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
             _tags = newTags;
             _saved = false;
           });
+          if (!_streaming) unawaited(_saveReading());
         },
       ));
       widgets.add(const SizedBox(height: 12));
@@ -462,7 +497,8 @@ class _ReadingScreenState extends State<ReadingScreen> {
         widgets.add(_InterpretCTA(
           accent: _accent,
           configured: widget.config.isReady,
-          onTap: widget.config.isReady ? _interpret : null,
+          saved: _saved,
+          onTap: widget.config.isReady && !_writingJournal ? _interpret : null,
         ));
         return widgets;
       }
@@ -494,11 +530,14 @@ class _ReadingScreenState extends State<ReadingScreen> {
             m.interrupted &&
             !_streaming &&
             i == _messages.length - 1) {
-          widgets.add(_ContinueButton(accent: _accent, onTap: _continueInterrupted));
+          widgets.add(_ContinueButton(
+            accent: _accent,
+            onTap: widget.config.isReady && !_writingJournal ? _continueInterrupted : null,
+          ));
         }
       }
       // 推理过程 (R1 等模型): 流式中显示, 默认展开
-      if (_streaming && _streamingReasoning.isNotEmpty) {
+      if (_streaming && AppSettings.instance.streaming && _streamingReasoning.isNotEmpty) {
         widgets.add(_ReasoningPanel(
           text: _streamingReasoning,
           accent: _accent,
@@ -507,7 +546,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
         ));
       }
       // 正文流式
-      if (_streaming && _streamingText.isNotEmpty) {
+      if (_streaming && AppSettings.instance.streaming && _streamingText.isNotEmpty) {
         widgets.add(_ChatBubble(
           message: ChatMessage(role: 'assistant', content: _streamingText),
           accent: _accent,
@@ -515,7 +554,8 @@ class _ReadingScreenState extends State<ReadingScreen> {
         ));
       }
       // 等待中 (还没收到任何内容)
-      if (_streaming && _streamingText.isEmpty && _streamingReasoning.isEmpty) {
+      if (_streaming && (!AppSettings.instance.streaming ||
+          (_streamingText.isEmpty && _streamingReasoning.isEmpty))) {
         widgets.add(Padding(
           padding: const EdgeInsets.symmetric(vertical: 14),
           child: Center(
@@ -536,6 +576,12 @@ class _ReadingScreenState extends State<ReadingScreen> {
               ],
             ),
           ),
+        ));
+      }
+      if (!_streaming && _messages.isNotEmpty && _messages.last.role == 'user') {
+        widgets.add(OutlinedButton(
+          onPressed: widget.config.isReady && !_writingJournal ? _runStream : null,
+          child: Text(S.t('reading.retry')),
         ));
       }
       if (_error != null) {
@@ -734,14 +780,14 @@ class _ReadingScreenState extends State<ReadingScreen> {
       SizedBox(
         width: double.infinity,
         child: FilledButton.icon(
-          onPressed: _streaming
+          onPressed: _streaming || _drawing
               ? null
               : (engine.supportsManualInput && _manualMode
                   ? _startManualReading
                   : _startReading),
           style: FilledButton.styleFrom(backgroundColor: _accent),
           icon: Icon(engine.supportsManualInput && _manualMode
-              ? Icons.psychology_alt_outlined
+              ? Icons.checklist
               : Icons.auto_awesome),
           label: Text(engine.supportsManualInput && _manualMode
               ? S.t('reading.manual_interpret')
@@ -981,6 +1027,40 @@ class _ReadingScreenState extends State<ReadingScreen> {
     );
   }
 
+  Widget _buildJournal(ThemeData theme) {
+    final day = widget.replay!.id.split(':').last;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(S.t('daily.journal'), style: theme.textTheme.titleMedium),
+            Text(day, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _journalCtl,
+              minLines: 2,
+              maxLines: 5,
+              decoration: InputDecoration(hintText: S.t('daily.journal_hint')),
+            ),
+            const SizedBox(height: 8),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _journalCtl,
+              builder: (context, value, _) => OutlinedButton(
+                onPressed: _streaming || _writingJournal ||
+                        value.text.trim() == _journalNote
+                    ? null
+                    : _saveJournal,
+                child: Text(S.t('daily.save_journal')),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildFollowupBar(ThemeData theme) {
     return SafeArea(
       top: false,
@@ -997,7 +1077,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
                 controller: _followupCtl,
                 minLines: 1,
                 maxLines: 4,
-                enabled: !_streaming,
+                enabled: !_streaming && !_writingJournal && widget.config.isReady,
                 decoration: InputDecoration(
                   hintText: S.t('reading.follow_hint'),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1010,7 +1090,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
               color: _streaming ? theme.disabledColor : _accent,
               borderRadius: BorderRadius.circular(24),
               child: InkWell(
-                onTap: _streaming ? null : _sendFollowup,
+                onTap: _streaming || _writingJournal || !widget.config.isReady ? null : _sendFollowup,
                 borderRadius: BorderRadius.circular(24),
                 child: const Padding(
                   padding: EdgeInsets.all(12),
@@ -1039,6 +1119,7 @@ class _DivinationCard extends StatelessWidget {
     final theme = Theme.of(context);
     final accent = _accent(context);
     final isDark = theme.brightness == Brightness.dark;
+    final timeDetails = _timeDetails();
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
@@ -1070,6 +1151,10 @@ class _DivinationCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
+            if (timeDetails != null) ...[
+              Text(timeDetails, style: theme.textTheme.bodySmall),
+              const SizedBox(height: 12),
+            ],
             // 引擎专属视觉 dispatch
             ..._buildEngineVisual(context, accent),
             if (engine.id == 'bazi' || engine.id == 'astrology' || engine.id == 'oracle')
@@ -1078,6 +1163,24 @@ class _DivinationCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String? _timeDetails() {
+    final details = result.extras;
+    if (details['birthTimeZone'] case final String zone) {
+      final timestamp = details['birthUtc'] as String;
+      final utc = timestamp.replaceFirst('T', ' ').split('.').first;
+      return '$zone · $utc UTC';
+    }
+    if (details['solarCorrection'] case final Map correction) {
+      final note = correction['note'] as String?;
+      final effective = correction['effectiveDateTime'] as String?;
+      if (effective != null && effective.isNotEmpty && note != null) {
+        return '$note · $effective';
+      }
+      return note;
+    }
+    return null;
   }
 
   /// 引擎专属视觉. 每种占卜法走自己的入场动画 + 视觉.
@@ -1615,7 +1718,7 @@ class _ReasoningPanelState extends State<_ReasoningPanel> {
 class _ContinueButton extends StatelessWidget {
   const _ContinueButton({required this.accent, required this.onTap});
   final Color accent;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1955,10 +2058,13 @@ class _InterpretCTA extends StatelessWidget {
   const _InterpretCTA({
     required this.accent,
     required this.configured,
+    required this.saved,
     required this.onTap,
   });
+
   final Color accent;
   final bool configured;
+  final bool saved;
   final VoidCallback? onTap;
 
   @override
@@ -1966,31 +2072,20 @@ class _InterpretCTA extends StatelessWidget {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
       children: [
-        Text(
-          configured
-              ? '想看 AI 解读? 点下面.'
-              : '想看 AI 解读, 需要先配 LLM (回首页右上角设置).',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 10),
+        if (!configured)
+          Text(S.t('reading.cta_unconfigured'),
+              textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
         FilledButton.icon(
           onPressed: onTap,
           style: FilledButton.styleFrom(backgroundColor: accent),
           icon: const Icon(Icons.auto_awesome),
-          label: const Text('让 AI 解读这次占卜'),
+          label: Text(S.t('btn.interpret')),
         ),
-        const SizedBox(height: 6),
-        Text(
-          '不想看解读? 直接返回, 结果已自动保存到历史.',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-          ),
-        ),
+        if (saved)
+          Text(S.t('reading.saved'),
+              textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
       ],
     );
   }

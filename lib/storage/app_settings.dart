@@ -6,6 +6,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'history.dart';
+
 const _kLocale = 'app_locale';
 const _kThemeMode = 'app_theme_mode';
 const _kFontScale = 'app_font_scale';
@@ -122,6 +124,7 @@ class AppSettings extends ChangeNotifier {
   /// 清空全部 App 偏好 + 占卜历史 + 档案 + LLM 配置.
   /// 谨慎调用, UI 上必须二次确认.
   Future<void> wipeAll() async {
+    await HistoryStore.instance.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
     _locale = 'zh';

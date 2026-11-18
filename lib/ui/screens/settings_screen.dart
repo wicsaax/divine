@@ -3,13 +3,16 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/divination.dart';
 import '../../i18n/strings.dart';
 import '../../llm/client.dart';
 import '../../llm/config.dart';
 import '../../storage/app_settings.dart';
+import '../../storage/backup.dart';
+import '../../storage/history.dart';
+import '../../storage/prompt_store.dart';
+import '_export_file_io.dart' if (dart.library.html) '_export_file_web.dart';
 import 'about_screen.dart';
 import 'prompts_screen.dart';
 import 'provider_guide_screen.dart';
@@ -30,6 +33,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _maxTokCtl;
   bool _showKey = false;
   bool _testing = false;
+  bool _importing = false;
   String? _testResultOk;
   String? _testResultErr;
 
@@ -108,87 +112,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _exportData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final keys = prefs.getKeys();
-    final dump = <String, dynamic>{
-      'exportedAt': DateTime.now().toIso8601String(),
-      'version': '0.5',
-      'data': {
-        for (final k in keys) k: prefs.get(k),
-      },
-    };
-    final json = const JsonEncoder.withIndent('  ').convert(dump);
     try {
-      await Share.share(json, subject: 'divine config + history backup');
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e')),
-        );
-      }
+      final backup = await Backup.export(HistoryStore.instance);
+      final date = DateTime.now().toIso8601String().split('T').first;
+      final file = await bytesToShareableFile(
+        Uint8List.fromList(utf8.encode(backup)),
+        name: 'divine-backup-$date.json',
+        mimeType: 'application/json',
+      );
+      await Share.shareXFiles([file], subject: 'divine backup');
+    } catch (_) {
+      if (mounted) _showBackupMessage('backup.export_failed');
     }
   }
 
   Future<void> _importData() async {
-    final ctl = TextEditingController();
-    final json = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(S.t('settings.import_config')),
-        content: SizedBox(
-          width: 400,
-          child: TextField(
-            controller: ctl,
-            maxLines: 8,
-            minLines: 6,
-            decoration: const InputDecoration(
-              hintText: '{\n  "version": "0.5",\n  "data": {...}\n}',
-              border: OutlineInputBorder(),
+    if (_importing) return;
+    setState(() => _importing = true);
+    var source = '';
+    try {
+      final entered = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(S.t('settings.import_config')),
+          content: SizedBox(
+            width: 460,
+            child: TextField(
+              maxLines: 8,
+              minLines: 5,
+              decoration: InputDecoration(
+                labelText: S.t('backup.paste'),
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (value) => source = value,
             ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(S.t('btn.cancel'))),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(S.t('backup.preview')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(S.t('btn.cancel'))),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctl.text),
-            child: Text(S.t('btn.confirm')),
-          ),
-        ],
-      ),
-    );
-    if (json == null || json.trim().isEmpty) return;
-    try {
-      final parsed = jsonDecode(json) as Map<String, dynamic>;
-      final data = parsed['data'] as Map<String, dynamic>;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.clear();
-      for (final e in data.entries) {
-        final v = e.value;
-        if (v is String) {
-          await prefs.setString(e.key, v);
-        } else if (v is int) {
-          await prefs.setInt(e.key, v);
-        } else if (v is double) {
-          await prefs.setDouble(e.key, v);
-        } else if (v is bool) {
-          await prefs.setBool(e.key, v);
-        } else if (v is List) {
-          await prefs.setStringList(e.key, v.map((x) => x.toString()).toList());
+      );
+      if (entered != true || !mounted) return;
+      final Backup backup;
+      try {
+        backup = Backup.decode(source);
+      } catch (_) {
+        _showBackupMessage('backup.invalid');
+        return;
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(S.t('backup.preview')),
+          content: Text(S.t('backup.summary')
+              .replaceAll('{readings}', '${backup.readings.length}')
+              .replaceAll('{profiles}', '${backup.profiles.length}')
+              .replaceAll('{prompts}', '${backup.prompts.length}')
+              .replaceAll('{settings}', '${backup.preferenceCount}')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(S.t('btn.cancel'))),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(S.t('backup.merge')),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      try {
+        final added = await backup.mergeInto(HistoryStore.instance);
+        await AppSettings.instance.load();
+        await PromptStore.instance.load(reload: true);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(S.t('backup.imported').replaceAll('{n}', '$added')),
+          ));
         }
+      } catch (_) {
+        if (mounted) _showBackupMessage('backup.import_failed');
       }
-      await AppSettings.instance.load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Imported. 重启 app 让所有变更生效.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('解析失败: $e')),
-        );
-      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
+  }
+
+  void _showBackupMessage(String key) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(S.t(key))));
   }
 
   Future<void> _confirmWipe() async {
@@ -543,7 +556,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.upload_file),
               title: Text(S.t('settings.import_config')),
-              onTap: _importData,
+              onTap: _importing ? null : _importData,
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,

@@ -4,6 +4,7 @@ import '../../core/divination.dart';
 import '../../i18n/strings.dart';
 import '../../llm/config.dart';
 import '../../storage/app_settings.dart';
+import '../../storage/history.dart';
 import 'history_screen.dart';
 import 'profiles_screen.dart';
 import 'reading_screen.dart';
@@ -20,6 +21,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   late LLMConfig _config = widget.config;
   bool _autoOpenedDefault = false;
+  bool _openingDaily = false;
 
   @override
   void initState() {
@@ -53,6 +55,30 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ProfilesScreen()),
     );
+  }
+
+  Future<void> _openDailyTarot() async {
+    final tarot = DivinationRegistry.get('tarot');
+    if (_openingDaily || tarot == null) return;
+    setState(() => _openingDaily = true);
+    try {
+      final daily = await HistoryStore.instance.drawDailyTarot(
+        DateTime.now(),
+        () async => tarot.perform(variantKey: 'single'),
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ReadingScreen(engine: tarot, config: _config, replay: daily),
+      ));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.t('history.save_failed'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingDaily = false);
+    }
   }
 
   Future<void> _openReading(DivinationEngine engine) async {
@@ -120,10 +146,9 @@ class _HomeScreenState extends State<HomeScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           children: [
+            _DailyTarotEntry(onTap: _openingDaily ? null : _openDailyTarot),
             if (!_config.isReady)
-              _UnconfiguredBanner(onTap: _openSettings)
-            else
-              _ReadyHero(theme: theme),
+              _UnconfiguredBanner(onTap: _openSettings),
             const SizedBox(height: 14),
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
@@ -169,60 +194,47 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _ReadyHero extends StatelessWidget {
-  const _ReadyHero({required this.theme});
-  final ThemeData theme;
+class _DailyTarotEntry extends StatelessWidget {
+  const _DailyTarotEntry({required this.onTap});
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = theme.brightness == Brightness.dark;
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(top: 8, bottom: 4),
+      color: colors.primaryContainer,
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            theme.colorScheme.primary.withValues(alpha: isDark ? 0.25 : 0.12),
-            theme.colorScheme.tertiary.withValues(alpha: isDark ? 0.12 : 0.05),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.style_outlined, color: colors.onPrimaryContainer, size: 28),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(S.t('daily.title'), style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600, color: colors.onPrimaryContainer,
+                    )),
+                    const SizedBox(height: 2),
+                    Text(S.t('daily.home_hint'), style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onPrimaryContainer,
+                    )),
+                  ],
+                  ),
+              ),
+              if (onTap == null)
+                const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              else
+                Icon(Icons.chevron_right, color: colors.onPrimaryContainer),
+            ],
+          ),
         ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 44, height: 44,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withValues(alpha: isDark ? 0.4 : 0.2),
-              borderRadius: BorderRadius.circular(22),
-            ),
-            child: const Text('✦', style: TextStyle(fontSize: 22)),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  S.t('app.tagline'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  S.t('app.subtagline'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

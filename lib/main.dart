@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/astrology.dart';
 import 'core/bazi.dart';
@@ -74,6 +75,9 @@ class DivineApp extends StatelessWidget {
             return MaterialApp(
               title: 'divine',
               debugShowCheckedModeBanner: false,
+              locale: Locale(locale),
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
               themeMode: AppSettings.instance.materialThemeMode,
               theme: _buildTheme(Brightness.light),
               darkTheme: _buildTheme(Brightness.dark),

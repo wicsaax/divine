@@ -231,7 +231,7 @@ void main() {
       // 经度: 87.6168, 时区中心 120, 差 -32.38°, × 4 = -129.5 min.
       // 加均时差 (6 月 15 日 EoT ≈ 0 分钟附近), 合计约 -130 min.
       final urumqi = findCity('乌鲁木齐')!;
-      final c = correctToSolarTime(DateTime(1990, 6, 15, 12, 0), urumqi);
+      final c = correctToSolarTime(DateTime.utc(1993, 6, 15, 12, 0), urumqi);
       expect(c.applied, true);
       expect(c.city, '乌鲁木齐');
       // 经度部分约 -129.5
@@ -242,7 +242,7 @@ void main() {
 
     test('杭州 ~120°E 在 UTC+8 (中心 120°E) → 经度部分 ~0, 仅剩 EoT', () {
       final hz = findCity('杭州')!;
-      final c = correctToSolarTime(DateTime(1990, 6, 15, 12, 0), hz);
+      final c = correctToSolarTime(DateTime.utc(1993, 6, 15, 12, 0), hz);
       expect(c.applied, true);
       expect(c.longitudeMinutes, closeTo(0.6, 1.0));
       expect(c.offsetMinutes.abs(), lessThan(5));
@@ -276,8 +276,8 @@ void main() {
 
     test('修正可跨日: 乌鲁木齐 00:30 → 前一天 22:20 左右', () {
       final urumqi = findCity('乌鲁木齐')!;
-      final c = correctToSolarTime(DateTime(1990, 6, 15, 0, 30), urumqi);
-      // 1990-06-15 00:30 - 130min = 1990-06-14 22:20
+      final c = correctToSolarTime(DateTime.utc(1993, 6, 15, 0, 30), urumqi);
+      // 1993-06-15 00:30 - 130min = 1993-06-14 22:20
       expect(c.corrected.day, 14);
       expect(c.corrected.hour, 22);
       expect(c.corrected.minute, closeTo(20, 3));

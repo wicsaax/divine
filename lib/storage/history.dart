@@ -1,21 +1,22 @@
-// 占卜历史存储.
-// 写到 shared_preferences 的单个 key (JSON 数组), 上限 100 条, 超出滚动删除.
-// 数据量大了再换 sqflite/drift.
-
 import 'dart:convert';
 
+import 'package:sembast/sembast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/divination.dart';
+import 'history_database_io.dart'
+    if (dart.library.js_interop) 'history_database_web.dart';
 
-const String _kHistoryKey = 'divine_history_v1';
-const int _kHistoryLimit = 100;
+const legacyHistoryKey = 'divine_history_v1';
+const _dailyTarotPrefix = 'daily-tarot:';
 
 class ChatMessage {
   final String role; // 'user' | 'assistant' | 'system'
   final String content;
+
   /// 推理模型 (R1 等) 的思考链, 与 content 分开存. 仅 assistant 消息使用.
   final String reasoning;
+
   /// 这条消息是否被打断 (流式中途断网/后台被杀等).
   /// true 时 UI 渲染"继续"按钮.
   final bool interrupted;
@@ -51,6 +52,9 @@ class ReadingRecord {
   final DivinationResult result;
   final List<ChatMessage> messages;
   final List<String> tags;
+  final String journalNote;
+
+  bool get isDailyTarot => id.startsWith(_dailyTarotPrefix);
 
   ReadingRecord({
     String? id,
@@ -61,10 +65,15 @@ class ReadingRecord {
     required this.result,
     required this.messages,
     this.tags = const [],
+    this.journalNote = '',
   })  : ts = ts ?? DateTime.now(),
         id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
-  ReadingRecord copyWith({List<String>? tags, List<ChatMessage>? messages}) =>
+  ReadingRecord copyWith({
+    List<String>? tags,
+    List<ChatMessage>? messages,
+    String? journalNote,
+  }) =>
       ReadingRecord(
         id: id,
         ts: ts,
@@ -74,6 +83,7 @@ class ReadingRecord {
         result: result,
         messages: messages ?? this.messages,
         tags: tags ?? this.tags,
+        journalNote: journalNote ?? this.journalNote,
       );
 
   Map<String, dynamic> toJson() => {
@@ -85,6 +95,7 @@ class ReadingRecord {
         'result': result.toJson(),
         'messages': messages.map((m) => m.toJson()).toList(),
         if (tags.isNotEmpty) 'tags': tags,
+        if (journalNote.isNotEmpty) 'journalNote': journalNote,
       };
 
   factory ReadingRecord.fromJson(Map<String, dynamic> j) => ReadingRecord(
@@ -98,51 +109,143 @@ class ReadingRecord {
             .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
             .toList(),
         tags: ((j['tags'] as List?) ?? const []).cast<String>(),
+        journalNote: (j['journalNote'] as String?) ?? '',
       );
 }
 
 class HistoryStore {
-  static Future<List<ReadingRecord>> loadAll() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_kHistoryKey);
-    if (raw == null || raw.isEmpty) return [];
+  HistoryStore(this._open);
+
+  static final instance = HistoryStore(openHistoryDatabase);
+  static final _records = stringMapStoreFactory.store('readings');
+  static final _migration = StoreRef<String, bool>('migrations').record('v1');
+
+  final Future<Database> Function() _open;
+  Future<Database>? _pendingDatabase;
+
+  Future<Database> get _database => _pendingDatabase ??= _openAndMigrate();
+
+  Future<Database> _openAndMigrate() async {
+    Database? database;
     try {
-      final list = jsonDecode(raw) as List;
-      return list
-          .map((e) => ReadingRecord.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final prefs = await SharedPreferences.getInstance();
+      database = await _open();
+      await database.transaction((txn) async {
+        if (await _migration.get(txn) == true) return;
+        await _insertMissing(
+            txn, _recoverLegacyRecords(prefs.get(legacyHistoryKey)));
+        await _migration.put(txn, true);
+      });
+      return database;
     } catch (_) {
-      return [];
+      await database?.close();
+      _pendingDatabase = null;
+      rethrow;
     }
   }
 
-  /// 写入: 如果已有同 id 的记录则替换, 否则追加.
-  static Future<void> append(ReadingRecord r) async {
-    final all = await loadAll();
-    final i = all.indexWhere((x) => x.id == r.id);
-    if (i >= 0) {
-      all[i] = r;
-    } else {
-      all.add(r);
-    }
-    if (all.length > _kHistoryLimit) {
-      all.removeRange(0, all.length - _kHistoryLimit);
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kHistoryKey,
-        jsonEncode(all.map((e) => e.toJson()).toList()));
+  Future<List<ReadingRecord>> loadAll() async {
+    final records = await _records.find(await _database);
+    return records
+        .map((record) => ReadingRecord.fromJson(record.value))
+        .toList()
+      ..sort((a, b) => a.ts.compareTo(b.ts));
   }
 
-  static Future<void> deleteById(String id) async {
-    final all = await loadAll();
-    all.removeWhere((r) => r.id == id);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kHistoryKey,
-        jsonEncode(all.map((e) => e.toJson()).toList()));
+  Future<ReadingRecord> drawDailyTarot(
+    DateTime day,
+    Future<DivinationResult> Function() draw,
+  ) async {
+    final db = await _database;
+    final record = _records.record(_dailyTarotId(day));
+    return db.transaction((txn) async {
+      final existing = await record.get(txn);
+      if (existing != null) return ReadingRecord.fromJson(existing);
+      final result = await draw();
+      final reading = ReadingRecord(
+        id: record.key,
+        ts: day,
+        engineId: result.engineId,
+        engineName: result.engineName,
+        question: '',
+        result: result,
+        messages: const [],
+      );
+      await record.put(txn, reading.toJson());
+      return reading;
+    });
   }
 
-  static Future<void> clear() async {
+  String _dailyTarotId(DateTime day) =>
+      '$_dailyTarotPrefix${day.toLocal().toIso8601String().split('T').first}';
+
+  Future<void> append(ReadingRecord record) async {
+    await _records.record(record.id).put(await _database, record.toJson());
+  }
+
+  Future<int> merge(List<ReadingRecord> readings) async {
+    final db = await _database;
+    return db.transaction((txn) => _insertMissing(txn, readings));
+  }
+
+  Future<int> _insertMissing(
+    Transaction txn,
+    Iterable<ReadingRecord> readings,
+  ) async {
+    var inserted = 0;
+    for (final reading in readings) {
+      final record = _records.record(reading.id);
+      if (await record.get(txn) == null) {
+        await record.put(txn, reading.toJson());
+        inserted++;
+      }
+    }
+    return inserted;
+  }
+
+  Future<void> deleteById(String id) async {
+    await _records.record(id).delete(await _database);
+  }
+
+  Future<void> clear() async {
+    await _records.delete(await _database);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_kHistoryKey);
+    await prefs.remove(legacyHistoryKey);
+  }
+}
+
+List<ReadingRecord> decodeReadingRecords(Object? data) {
+  if (data is! List) throw const FormatException('Invalid reading list');
+  return data.map(_decodeReadingRecord).toList();
+}
+
+ReadingRecord _decodeReadingRecord(Object? data) {
+  final record = ReadingRecord.fromJson(Map<String, dynamic>.from(data as Map));
+  if (record.id.isEmpty || record.engineId != record.result.engineId) {
+    throw const FormatException('Invalid reading record');
+  }
+  // Check the list elements before starting the database write.
+  jsonEncode(record.toJson());
+  return record;
+}
+
+Iterable<ReadingRecord> _recoverLegacyRecords(Object? raw) sync* {
+  if (raw is! String || raw.isEmpty) return;
+  final Object? data;
+  try {
+    data = jsonDecode(raw);
+  } on FormatException {
+    return;
+  }
+  if (data is! List) return;
+  // Keep the original preference so malformed entries remain recoverable.
+  for (final row in data) {
+    try {
+      yield _decodeReadingRecord(row);
+    } on FormatException {
+      continue;
+    } on TypeError {
+      continue;
+    }
   }
 }

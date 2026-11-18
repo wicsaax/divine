@@ -139,7 +139,7 @@ class AstrologyEngine extends DivinationEngine {
         InputField(
           key: 'birthplace',
           label: '出生城市',
-          hint: '例: 上海 / Tokyo / 31.23,121.47 (lat,lon[,tz])',
+          hint: '例：上海 / Tokyo / 40.71,-74.01,America/New_York',
           type: InputFieldType.location,
           required: true,
         ),
@@ -150,7 +150,6 @@ class AstrologyEngine extends DivinationEngine {
     required String variantKey,
     Map<String, String> inputs = const {},
   }) async {
-    await _ensureSwephInit();
     final variantName = variants.firstWhere((v) => v.key == variantKey).name;
     final birthdate = (inputs['birthdate'] ?? '').trim();
     final birthtime = (inputs['birthtime'] ?? '').trim();
@@ -160,7 +159,7 @@ class AstrologyEngine extends DivinationEngine {
       throw ArgumentError('日期、时间、城市三项都必填');
     }
     final dm = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})$').firstMatch(birthdate);
-    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(birthtime);
+    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})$').firstMatch(birthtime);
     if (dm == null || tm == null) {
       throw ArgumentError('日期或时间格式不对');
     }
@@ -177,12 +176,15 @@ class AstrologyEngine extends DivinationEngine {
       );
     }
 
-    // 本地时间 → UT (减时区)
-    final localHourDec = h + mi / 60.0;
-    final utHourDec = localHourDec - city.tzHours;
+    final clock = birthClock(y, mo, d, h, mi);
+    final offset = city.offsetAt(clock);
+    final utcBirth = clock.subtract(offset);
+    final utHourDec = utcBirth.hour + utcBirth.minute / 60 + utcBirth.second / 3600;
 
     // Julian Day (UT)
-    final jd = Sweph.swe_julday(y, mo, d, utHourDec, CalendarType.SE_GREG_CAL);
+    await _ensureSwephInit();
+    final jd = Sweph.swe_julday(utcBirth.year, utcBirth.month, utcBirth.day,
+        utHourDec, CalendarType.SE_GREG_CAL);
 
     final isVedic = variantKey.startsWith('vedic');
     var flags = SwephFlag.SEFLG_SPEED | SwephFlag.SEFLG_SWIEPH;
@@ -277,9 +279,9 @@ class AstrologyEngine extends DivinationEngine {
 
     // 二次推运 (Secondary Progressions): 一日 = 一年
     // 出生后 N 天的天象 = 第 N 年的人生
-    final ageYears = (now.toUtc().difference(DateTime.utc(y, mo, d, h, mi)).inDays) / 365.25;
-    final ageInt = ageYears.floor();
-    final jdProgressed = jd + ageInt.toDouble(); // jd + ageInt 日
+    final ageYears = now.difference(utcBirth).inSeconds /
+        (Duration.secondsPerDay * 365.25);
+    final jdProgressed = jd + ageYears;
     final progressions = <Map<String, dynamic>>[];
     for (final (body, name) in _planets) {
       final pos = Sweph.swe_calc_ut(jdProgressed, body, flags);
@@ -290,12 +292,8 @@ class AstrologyEngine extends DivinationEngine {
       });
     }
 
-    // 太阳弧 (Solar Arc Direction): 当前太阳 - 本命太阳 = 弧度. 所有本命行星 + 弧度 = 太阳弧推运.
-    final solarArc = (() {
-      var arc = (transits.first['longitude'] as double) - natalSunLon;
-      arc = ((arc % 360) + 360) % 360;
-      return arc;
-    })();
+    // 太阳弧取二次推运太阳与本命太阳的黄经差（度）。
+    final solarArc = ((progressions.first['longitude'] as double) - natalSunLon) % 360;
     final solarArcPositions = <Map<String, dynamic>>[];
     for (final p in planetData) {
       final lon = ((p['longitude'] as double) + solarArc) % 360;
@@ -402,7 +400,9 @@ class AstrologyEngine extends DivinationEngine {
       extras: {
         'birthdate': birthdate,
         'birthtime': birthtime,
-        'birthplace': '${city.name} (${city.lat.toStringAsFixed(2)}, ${city.lon.toStringAsFixed(2)}, tz +${city.tzHours})',
+        'birthplace': '${city.name} (${city.lat.toStringAsFixed(2)}, ${city.lon.toStringAsFixed(2)})',
+        'birthTimeZone': city.timeZoneLabel(offset),
+        'birthUtc': utcBirth.toIso8601String(),
         'focus': variantName,
         'julianDay': jd,
         'ascendant': _formatSign(ascLon),
@@ -451,6 +451,9 @@ class AstrologyEngine extends DivinationEngine {
     buf.writeln();
     buf.writeln('阳历: ${ex["birthdate"]} ${ex["birthtime"]}');
     buf.writeln('出生地: ${ex["birthplace"]}');
+    if (ex['birthTimeZone'] case final String zone) {
+      buf.writeln('出生地时区: $zone');
+    }
     buf.writeln('当前年龄: ${ageYears.toStringAsFixed(1)} 岁');
     buf.writeln();
     buf.writeln('=== 本命盘 ===');

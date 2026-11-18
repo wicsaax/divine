@@ -18,6 +18,7 @@
 //   交给 LLM 基于结构化盘面做后续推断.
 
 import 'package:lunar/lunar.dart';
+
 import 'divination.dart';
 import 'solar_time.dart';
 
@@ -358,7 +359,7 @@ class ZiWeiEngine extends DivinationEngine {
       throw ArgumentError('紫微必须提供准确的出生日期和时辰');
     }
     final dm = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})$').firstMatch(birthdate);
-    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(birthtime);
+    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})$').firstMatch(birthtime);
     if (dm == null || tm == null) {
       throw ArgumentError('日期或时辰格式不对');
     }

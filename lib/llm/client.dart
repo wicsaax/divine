@@ -87,8 +87,9 @@ class LLMClient {
   /// 流式调用. 每个 chunk 标注类型, 推理模型的 chain-of-thought 与正文分开传出.
   static Stream<LLMChunk> streamChat(
     LLMConfig cfg,
-    List<Map<String, String>> messages,
-  ) async* {
+    List<Map<String, String>> messages, {
+    Future<void>? abortTrigger,
+  }) async* {
     if (!cfg.isReady) {
       throw LLMException('LLM 还未配置, 请先到「设置」完成配置.');
     }
@@ -102,7 +103,7 @@ class LLMClient {
       'stream': true,
     });
 
-    final req = http.Request('POST', url);
+    final req = http.AbortableRequest('POST', url, abortTrigger: abortTrigger);
     req.headers['Authorization'] = 'Bearer ${cfg.apiKey}';
     req.headers['Content-Type'] = 'application/json';
     req.headers['Accept'] = 'text/event-stream';
@@ -111,31 +112,46 @@ class LLMClient {
     final client = http.Client();
     await LlmStreamService.start();
     try {
-      final resp = await client.send(req);
+      final resp = await client.send(req).timeout(const Duration(seconds: 60));
       if (resp.statusCode != 200) {
-        final errBody = await resp.stream.bytesToString();
+        final errBody = await resp.stream.bytesToString()
+            .timeout(const Duration(seconds: 30));
         throw LLMException('HTTP ${resp.statusCode}: $errBody');
       }
 
       final lines = resp.stream
+          .timeout(const Duration(seconds: 90))
           .transform(utf8.decoder)
           .transform(const LineSplitter());
 
+      var hasContent = false;
+      var done = false;
+      String? finishReason;
       await for (final raw in lines) {
         final line = raw.trim();
         if (line.isEmpty) continue;
         if (!line.startsWith('data:')) continue;
         final payload = line.substring(5).trim();
-        if (payload == '[DONE]') return;
+        if (payload == '[DONE]') {
+          done = true;
+          break;
+        }
         Map<String, dynamic>? json;
         try {
           json = jsonDecode(payload) as Map<String, dynamic>;
         } catch (_) {
           continue;
         }
+        if (json['error'] case final Map error) {
+          throw LLMException(error['message']?.toString() ?? '模型返回错误');
+        }
         final choices = json['choices'] as List?;
         if (choices == null || choices.isEmpty) continue;
-        final delta = (choices.first as Map)['delta'] as Map?;
+        final choice = choices.first as Map;
+        if (choice['finish_reason'] case final String reason when reason.isNotEmpty) {
+          finishReason = reason;
+        }
+        final delta = choice['delta'] as Map?;
         if (delta == null) continue;
         final reasoning = delta['reasoning_content'];
         if (reasoning is String && reasoning.isNotEmpty) {
@@ -143,9 +159,20 @@ class LLMClient {
         }
         final content = delta['content'];
         if (content is String && content.isNotEmpty) {
+          hasContent = hasContent || content.trim().isNotEmpty;
           yield LLMChunk(LLMChunkType.content, content);
         }
       }
+      if (finishReason == 'length') {
+        throw LLMException('本次输出达到长度上限，可继续生成');
+      }
+      if (finishReason != null && finishReason != 'stop') {
+        throw LLMException('模型提前结束解读 ($finishReason)');
+      }
+      if (!done && finishReason == null) {
+        throw LLMException('连接在解读完成前中断');
+      }
+      if (!hasContent) throw LLMException('模型未返回解读正文');
     } finally {
       client.close();
       await LlmStreamService.stop();
