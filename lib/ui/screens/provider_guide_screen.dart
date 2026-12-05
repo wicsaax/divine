@@ -14,6 +14,7 @@ class _ProviderGuide {
   final String? badge; // "推荐" 等小标签
   final String endpoint;
   final String defaultModel;
+  final int? defaultMaxTokens;
   final String signupUrl;
   final String keysUrl;
   final List<String> steps;
@@ -24,6 +25,7 @@ class _ProviderGuide {
     this.badge,
     required this.endpoint,
     required this.defaultModel,
+    this.defaultMaxTokens,
     required this.signupUrl,
     required this.keysUrl,
     required this.steps,
@@ -34,19 +36,20 @@ class _ProviderGuide {
 const List<_ProviderGuide> _guides = [
   _ProviderGuide(
     name: 'DeepSeek',
-    tagline: '国产, 便宜稳定, 起步首选',
+    tagline: '国产, V4.1 Flash (1M 上下文 + 深度思考), 便宜稳定, 起步首选',
     badge: '推荐',
     endpoint: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-v4-flash',
+    defaultModel: 'deepseek-flash',
+    defaultMaxTokens: 8192,
     signupUrl: 'https://platform.deepseek.com/sign_up',
     keysUrl: 'https://platform.deepseek.com/api_keys',
-    pricing: '便宜, 一次完整占卜成本极低 · 具体价格以官网为准',
+    pricing: 'deepseek-flash (DeepSeek V4.1 Flash) 支持峰谷错峰半价, 一次占卜成本极低 · 以官网为准',
     steps: [
       '点"去注册" → 用手机号注册并实名认证 (建议绑微信支付方便充值)',
       '充值 ¥5-10 (够玩很久, 几百次占卜)',
       '点"创建 API key" → 起个名字 → 生成 key',
       '点 key 旁边的复制按钮, 然后回到 LLM 设置粘贴',
-      '日常用 deepseek-v4-flash 就行; 想要更深的推理换 deepseek-v4-pro',
+      '日常用 deepseek-flash (DeepSeek V4.1 Flash, 默认深度思考, 可在设置调节思考强度或关闭); 如需旗舰推理换 deepseek-v4-pro',
     ],
   ),
   _ProviderGuide(
@@ -54,6 +57,7 @@ const List<_ProviderGuide> _guides = [
     tagline: '国产, 长上下文 (128k 起), 中文体验佳',
     endpoint: 'https://api.moonshot.cn/v1',
     defaultModel: 'moonshot-v1-8k',
+    defaultMaxTokens: 2048,
     signupUrl: 'https://platform.moonshot.cn/',
     keysUrl: 'https://platform.moonshot.cn/console/api-keys',
     pricing: '约 ¥12 / 百万输入 tokens · 新账号有免费额度',
@@ -70,6 +74,7 @@ const List<_ProviderGuide> _guides = [
     tagline: '国产, GLM 系列, 兼容 OpenAI 协议',
     endpoint: 'https://open.bigmodel.cn/api/paas/v4',
     defaultModel: 'glm-4-flash',
+    defaultMaxTokens: 2048,
     signupUrl: 'https://www.bigmodel.cn/',
     keysUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
     pricing: 'glm-4-flash 完全免费 · glm-4 约 ¥1 / 千输出 tokens',
@@ -85,6 +90,7 @@ const List<_ProviderGuide> _guides = [
     tagline: '国外, 需要国际信用卡 + 网络环境',
     endpoint: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
+    defaultMaxTokens: 4096,
     signupUrl: 'https://platform.openai.com/signup',
     keysUrl: 'https://platform.openai.com/api-keys',
     pricing: 'gpt-4o-mini 约 \$0.15 / 百万输入 tokens · 需绑国际卡',
@@ -101,6 +107,7 @@ const List<_ProviderGuide> _guides = [
     tagline: '本地跑, 无需 key, 完全私密免费',
     endpoint: 'http://localhost:11434/v1',
     defaultModel: 'qwen2.5:7b',
+    defaultMaxTokens: 4096,
     signupUrl: 'https://ollama.com/download',
     keysUrl: '',
     pricing: '完全免费 · 但只能在装了 ollama 的电脑上用; 手机连同 WiFi 也行',
@@ -132,7 +139,12 @@ class ProviderGuideScreen extends StatelessWidget {
 
   void _applyPreset(BuildContext context, _ProviderGuide g) {
     Navigator.of(context).pop<LLMPreset>(
-      LLMPreset(g.name, g.endpoint, g.defaultModel),
+      LLMPreset(
+        g.name,
+        g.endpoint,
+        g.defaultModel,
+        defaultMaxTokens: g.defaultMaxTokens,
+      ),
     );
   }
 

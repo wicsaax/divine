@@ -7,7 +7,7 @@ import '../../i18n/strings.dart';
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
-  static const _version = '0.5.0';
+  static const _version = '0.9.6';
   static const _repoUrl = 'https://github.com/wicsaax/divine';
 
   Future<void> _openUrl(BuildContext context, String url) async {

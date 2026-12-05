@@ -28,6 +28,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _keyCtl;
   late final TextEditingController _tempCtl;
   late final TextEditingController _maxTokCtl;
+  late ReasoningEffort _reasoningEffort;
   bool _showKey = false;
   bool _testing = false;
   String? _testResultOk;
@@ -41,6 +42,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _keyCtl = TextEditingController(text: widget.initial.apiKey);
     _tempCtl = TextEditingController(text: widget.initial.temperature.toString());
     _maxTokCtl = TextEditingController(text: widget.initial.maxTokens.toString());
+    _reasoningEffort = widget.initial.reasoningEffort;
   }
 
   @override
@@ -57,6 +59,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _endpointCtl.text = p.endpoint;
       _modelCtl.text = p.model;
+      _reasoningEffort = p.defaultReasoningEffort;
+      if (p.defaultMaxTokens != null) {
+        _maxTokCtl.text = p.defaultMaxTokens.toString();
+      }
       _testResultOk = null;
       _testResultErr = null;
     });
@@ -75,6 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         apiKey: _keyCtl.text.trim(),
         temperature: double.tryParse(_tempCtl.text.trim()) ?? widget.initial.temperature,
         maxTokens: int.tryParse(_maxTokCtl.text.trim()) ?? widget.initial.maxTokens,
+        reasoningEffort: _reasoningEffort,
       );
 
   Future<void> _testConnection() async {
@@ -316,7 +323,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 6),
             TextField(
               controller: _modelCtl,
-              decoration: const InputDecoration(hintText: 'deepseek-v4-flash'),
+              decoration: const InputDecoration(hintText: 'deepseek-flash'),
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 14),
@@ -422,12 +429,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       TextField(
                         controller: _maxTokCtl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(hintText: '2048'),
+                        decoration: const InputDecoration(hintText: '8192'),
                       ),
                     ],
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 14),
+            _row(theme, S.t('settings.thinking')),
+            _choiceRow([
+              (
+                S.t('settings.thinking_auto'),
+                _reasoningEffort == ReasoningEffort.auto,
+                () => setState(() => _reasoningEffort = ReasoningEffort.auto),
+              ),
+              (
+                S.t('settings.thinking_off'),
+                _reasoningEffort == ReasoningEffort.off,
+                () => setState(() => _reasoningEffort = ReasoningEffort.off),
+              ),
+              (
+                S.t('settings.thinking_low'),
+                _reasoningEffort == ReasoningEffort.low,
+                () => setState(() => _reasoningEffort = ReasoningEffort.low),
+              ),
+              (
+                S.t('settings.thinking_high'),
+                _reasoningEffort == ReasoningEffort.high,
+                () => setState(() => _reasoningEffort = ReasoningEffort.high),
+              ),
+              (
+                S.t('settings.thinking_max'),
+                _reasoningEffort == ReasoningEffort.max,
+                () => setState(() => _reasoningEffort = ReasoningEffort.max),
+              ),
+            ]),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                S.t('settings.thinking_hint'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
             ),
             const SizedBox(height: 24),
 
@@ -589,6 +634,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _choiceRow(List<(String, bool, VoidCallback)> options) => Wrap(
         spacing: 8,
+        runSpacing: 8,
         children: options
             .map((o) => ChoiceChip(
                   label: Text(o.$1),

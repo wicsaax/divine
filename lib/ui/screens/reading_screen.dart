@@ -1528,7 +1528,7 @@ class _ChatBubble extends StatelessWidget {
   }
 }
 
-/// 推理模型 (DeepSeek R1 等) 思考过程的折叠面板.
+/// 推理模型 (DeepSeek V4.1 / R1 等) 思考过程的折叠面板.
 /// 流式过程中默认展开 (initialExpanded=true), 完成后存到 ChatMessage 里, 渲染时默认折起.
 class _ReasoningPanel extends StatefulWidget {
   const _ReasoningPanel({
