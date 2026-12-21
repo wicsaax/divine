@@ -66,6 +66,9 @@ class TianfuDistilledBuilder {
     int? activeYear,
     String? badgeLabel,
     String preferredTab = 'bazi_qimen',
+    List<BaziRelationOverlay> baziHighlights = const [],
+    String? highlightZiWeiPalaceZhi,
+    String? activeZiWeiQueriedRole,
   }) {
     String? daYunGz;
     String? daYunShiShen;
@@ -111,11 +114,18 @@ class TianfuDistilledBuilder {
     }
 
     if (activeYear != null && ziweiExtras != null) {
-      final ov = ZiWeiRuleEngine.queryYearPalaceOverlay(ziweiExtras, activeYear, '命宫');
+      final queryRole = (activeZiWeiQueriedRole != null &&
+              activeZiWeiQueriedRole.trim().isNotEmpty)
+          ? activeZiWeiQueriedRole.trim()
+          : '命宫';
+      final ov =
+          ZiWeiRuleEngine.queryYearPalaceOverlay(ziweiExtras, activeYear, queryRole);
       final fwd = (ov['forwardLiuNianPalace'] as Map?)?.cast<String, dynamic>();
       final fwdGz = (fwd?['ganZhi'] as String?) ?? '';
-      final lnZhi = (ov['liuNianZhi'] as String?) ??
+      final targetZhi = (fwd?['zhi'] as String?) ??
           (fwdGz.length >= 2 ? fwdGz[1] : '');
+      final lnZhi = (ov['liuNianZhi'] as String?) ??
+          (queryRole == '命宫' ? targetZhi : '');
       final dxZhi = (ov['activeDaXianZhi'] as String?) ?? '';
       if (dxZhi.isNotEmpty) {
         zwDaXianZhi = dxZhi;
@@ -125,6 +135,21 @@ class TianfuDistilledBuilder {
         zwLiuNianZhi = lnZhi;
         if (!zwHighlights.contains(lnZhi)) zwHighlights.add(lnZhi);
       }
+      if (highlightZiWeiPalaceZhi != null &&
+          highlightZiWeiPalaceZhi.isNotEmpty) {
+        zwHighlights
+          ..clear()
+          ..add(highlightZiWeiPalaceZhi);
+      } else if (targetZhi.isNotEmpty &&
+          activeZiWeiQueriedRole != null &&
+          activeZiWeiQueriedRole.isNotEmpty) {
+        zwHighlights
+          ..clear()
+          ..add(targetZhi);
+      }
+    } else if (highlightZiWeiPalaceZhi != null &&
+        highlightZiWeiPalaceZhi.isNotEmpty) {
+      zwHighlights.add(highlightZiWeiPalaceZhi);
     }
 
     int? qmSelfPalace;
@@ -162,6 +187,8 @@ class TianfuDistilledBuilder {
       activeZiWeiDaXianZhi: zwDaXianZhi,
       activeZiWeiLiuNianZhi: zwLiuNianZhi,
       activeZiWeiHighlightZhis: zwHighlights,
+      activeZiWeiQueriedRole: activeZiWeiQueriedRole,
+      baziHighlights: baziHighlights,
       liveQiMenChart: liveQiMenChart,
       qimenQueryLabel: qmQueryLabel,
       qimenSelfPalace: qmSelfPalace,
@@ -180,6 +207,9 @@ class TianfuDistilledBuilder {
     String? customSystemPromptOverride,
     bool benchmarkMode = false,
     String? priorContextSummary,
+    String? memoryContext,
+    PartnerSpec? partner,
+    TianfuScenario? scenario,
     int? referenceYear,
     DateTime? referenceDateTime,
   }) {
@@ -262,6 +292,29 @@ class TianfuDistilledBuilder {
       buf.writeln('用神与日干对照: ${jsonEncode(liveQiMenDecision)}');
       buf.writeln('定数参考: ${jsonEncode(liveQiMenQuantity)}');
       buf.writeln('逐日应期扫描: ${jsonEncode(liveQiMenTiming)}');
+    }
+    if (!benchmarkMode && scenario != null) {
+      buf.writeln();
+      buf.writeln('=== 当前场景 ===');
+      buf.writeln(scenario.labelZh);
+    }
+    if (!benchmarkMode && partner != null) {
+      buf.writeln();
+      buf.writeln('=== 双人合盘对象 ===');
+      buf.writeln(
+        '${partner.displayLabel}'
+        '${partner.birthDate != null ? ' · 阳历 ${partner.birthDate}' : ''}'
+        '${partner.birthTime != null ? ' ${partner.birthTime}' : ''}'
+        '${partner.birthYearOnly != null && partner.birthDate == null ? ' · ${partner.birthYearOnly}年生' : ''}'
+        '${partner.gender != null ? ' · ${partner.gender}' : ''}',
+      );
+    }
+    if (!benchmarkMode &&
+        memoryContext != null &&
+        memoryContext.trim().isNotEmpty) {
+      buf.writeln();
+      buf.writeln('=== 命主长期记忆与人生时间轴 ===');
+      buf.writeln(memoryContext.trim());
     }
     if (priorContextSummary != null && priorContextSummary.trim().isNotEmpty) {
       buf.writeln();

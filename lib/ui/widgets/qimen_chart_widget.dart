@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/bazi_rules.dart';
+import '../theme/tianfu_theme.dart';
 
 class QiMenChartWidget extends StatelessWidget {
   final Map<String, dynamic> chart;
@@ -26,14 +27,7 @@ class QiMenChartWidget extends StatelessWidget {
   /// 洛书标准排布顺序 (行主序 3x3: 巽4 离9 坤2 / 震3 中5 兑7 / 艮8 坎1 乾6).
   static const List<int> _luoshuOrder = [4, 9, 2, 3, 5, 7, 8, 1, 6];
 
-  static Color _wuxingColor(String? el) => switch (el) {
-        '木' => const Color(0xFF2E7D32),
-        '火' => const Color(0xFFC0392B),
-        '土' => const Color(0xFF9C7B52),
-        '金' => const Color(0xFFE09F24),
-        '水' => const Color(0xFF2B6CB0),
-        _ => const Color(0xFF475569),
-      };
+  static Color _wuxingColor(String? el, TianfuPalette pal) => pal.wuxingColor(el);
 
   static String _shortStar(String s) {
     if (s.startsWith('天芮')) return '芮 禽';
@@ -41,26 +35,26 @@ class QiMenChartWidget extends StatelessWidget {
     return s;
   }
 
-  static Color _starColor(String s) {
-    if (s.contains('蓬')) return _wuxingColor('水');
+  static Color _starColor(String s, TianfuPalette pal) {
+    if (s.contains('蓬')) return _wuxingColor('水', pal);
     if (s.contains('任') || s.contains('芮') || s.contains('禽')) {
-      return _wuxingColor('土');
+      return _wuxingColor('土', pal);
     }
-    if (s.contains('冲') || s.contains('辅')) return _wuxingColor('木');
-    if (s.contains('英')) return _wuxingColor('火');
-    if (s.contains('柱') || s.contains('心')) return _wuxingColor('金');
-    return const Color(0xFF475569);
+    if (s.contains('冲') || s.contains('辅')) return _wuxingColor('木', pal);
+    if (s.contains('英')) return _wuxingColor('火', pal);
+    if (s.contains('柱') || s.contains('心')) return _wuxingColor('金', pal);
+    return pal.mutedForeground;
   }
 
   static String _shortDoor(String d) => d.isNotEmpty ? d[0] : '';
 
-  static Color _doorColor(String d) => switch (d) {
-        '休门' => _wuxingColor('水'),
-        '生门' || '死门' => _wuxingColor('土'),
-        '伤门' || '杜门' => _wuxingColor('木'),
-        '景门' => _wuxingColor('火'),
-        '惊门' || '开门' => _wuxingColor('金'),
-        _ => const Color(0xFF475569),
+  static Color _doorColor(String d, TianfuPalette pal) => switch (d) {
+        '休门' => _wuxingColor('水', pal),
+        '生门' || '死门' => _wuxingColor('土', pal),
+        '伤门' || '杜门' => _wuxingColor('木', pal),
+        '景门' => _wuxingColor('火', pal),
+        '惊门' || '开门' => _wuxingColor('金', pal),
+        _ => pal.mutedForeground,
       };
 
   static String _shortDeity(String g) => switch (g) {
@@ -75,19 +69,19 @@ class QiMenChartWidget extends StatelessWidget {
         _ => g,
       };
 
-  static Color _deityColor(String g) => switch (g) {
-        '值符' || '九地' => _wuxingColor('土'),
-        '腾蛇' => _wuxingColor('火'),
-        '太阴' || '白虎' || '九天' => _wuxingColor('金'),
-        '六合' => _wuxingColor('木'),
-        '玄武' => _wuxingColor('水'),
-        _ => const Color(0xFF475569),
+  static Color _deityColor(String g, TianfuPalette pal) => switch (g) {
+        '值符' || '九地' => _wuxingColor('土', pal),
+        '腾蛇' => _wuxingColor('火', pal),
+        '太阴' || '白虎' || '九天' => _wuxingColor('金', pal),
+        '六合' => _wuxingColor('木', pal),
+        '玄武' => _wuxingColor('水', pal),
+        _ => pal.mutedForeground,
       };
 
   @override
   Widget build(BuildContext context) {
+    final pal = TianfuPalette.of(context);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final rawPalaces = ((chart['palaces'] as List?) ?? const [])
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
@@ -101,7 +95,7 @@ class QiMenChartWidget extends StatelessWidget {
         ((chart['hourVoidBranches'] as List?) ?? const []).cast<String>();
     final monthCommand = (chart['monthCommandLabel'] as String?) ?? '';
 
-    final borderCol = theme.colorScheme.outlineVariant.withValues(alpha: 0.78);
+    final borderCol = pal.border.withValues(alpha: 0.78);
     final compassStyle = TextStyle(
       fontSize: 10.5,
       fontWeight: FontWeight.w700,
@@ -211,10 +205,8 @@ class QiMenChartWidget extends StatelessWidget {
                   final cellH = (cellW * 0.96).clamp(86.0, 128.0);
                   return Container(
                     decoration: BoxDecoration(
-                      color: isDark
-                          ? theme.colorScheme.surfaceContainerLow
-                          : Colors.white,
-                      border: Border.all(color: borderCol, width: 1.0),
+                      color: pal.drawerContent,
+                      border: Border.all(color: borderCol, width: 0.9),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Column(
@@ -383,6 +375,7 @@ class QiMenChartWidget extends StatelessWidget {
     required int col,
     required Color borderCol,
   }) {
+    final pal = TianfuPalette.of(context);
     final theme = Theme.of(context);
     if (p == null) return const SizedBox.shrink();
     final num = p['palaceNumber'] as int;
@@ -460,15 +453,15 @@ class QiMenChartWidget extends StatelessWidget {
     final eStem = (p['earthStem'] as String?) ?? '';
 
     final Color? highlightBg = isUseGod
-        ? Colors.teal.withValues(alpha: 0.11)
-        : (isSelf ? Colors.indigo.withValues(alpha: 0.10) : null);
+        ? pal.brandAmber.withValues(alpha: 0.10)
+        : (isSelf ? pal.water.withValues(alpha: 0.10) : null);
 
     return Container(
       decoration: BoxDecoration(
         color: highlightBg,
         border: isUseGod || isSelf
             ? Border.all(
-                color: isUseGod ? Colors.teal.shade600 : Colors.indigo.shade500,
+                color: isUseGod ? pal.brandAmber : pal.water,
                 width: 1.6,
               )
             : cellBorder,
@@ -488,8 +481,8 @@ class QiMenChartWidget extends StatelessWidget {
                       _shortStar(star),
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: _starColor(star),
+                        fontWeight: FontWeight.w600,
+                        color: _starColor(star, pal),
                         height: 1.1,
                       ),
                     ),
@@ -497,8 +490,8 @@ class QiMenChartWidget extends StatelessWidget {
                       _shortDoor(door),
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: _doorColor(door),
+                        fontWeight: FontWeight.w600,
+                        color: _doorColor(door, pal),
                         height: 1.1,
                       ),
                     ),
@@ -506,8 +499,8 @@ class QiMenChartWidget extends StatelessWidget {
                       _shortDeity(deity),
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: _deityColor(deity),
+                        fontWeight: FontWeight.w600,
+                        color: _deityColor(deity, pal),
                         height: 1.1,
                       ),
                     ),
@@ -529,9 +522,9 @@ class QiMenChartWidget extends StatelessWidget {
                             carry,
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: _wuxingColor(ganElement[carry])
-                                  .withValues(alpha: 0.8),
+                              fontWeight: FontWeight.w600,
+                              color: _wuxingColor(ganElement[carry], pal)
+                                  .withValues(alpha: 0.85),
                             ),
                           ),
                         ),
@@ -539,8 +532,8 @@ class QiMenChartWidget extends StatelessWidget {
                         hStem,
                         style: TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: _wuxingColor(ganElement[hStem]),
+                          fontWeight: FontWeight.w600,
+                          color: _wuxingColor(ganElement[hStem], pal),
                           height: 1.15,
                         ),
                       ),
@@ -551,8 +544,8 @@ class QiMenChartWidget extends StatelessWidget {
                     eStem,
                     style: TextStyle(
                       fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: _wuxingColor(ganElement[eStem]),
+                      fontWeight: FontWeight.w600,
+                      color: _wuxingColor(ganElement[eStem], pal),
                       height: 1.15,
                     ),
                   ),

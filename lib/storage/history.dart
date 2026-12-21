@@ -56,6 +56,7 @@ class ReadingRecord {
   final DivinationResult result;
   final List<ChatMessage> messages;
   final List<String> tags;
+  final bool favorite;
 
   ReadingRecord({
     String? id,
@@ -66,10 +67,15 @@ class ReadingRecord {
     required this.result,
     required this.messages,
     this.tags = const [],
+    this.favorite = false,
   })  : ts = ts ?? DateTime.now(),
         id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
-  ReadingRecord copyWith({List<String>? tags, List<ChatMessage>? messages}) =>
+  ReadingRecord copyWith({
+    List<String>? tags,
+    List<ChatMessage>? messages,
+    bool? favorite,
+  }) =>
       ReadingRecord(
         id: id,
         ts: ts,
@@ -79,6 +85,7 @@ class ReadingRecord {
         result: result,
         messages: messages ?? this.messages,
         tags: tags ?? this.tags,
+        favorite: favorite ?? this.favorite,
       );
 
   Map<String, dynamic> toJson() => {
@@ -90,6 +97,7 @@ class ReadingRecord {
         'result': result.toJson(),
         'messages': messages.map((m) => m.toJson()).toList(),
         if (tags.isNotEmpty) 'tags': tags,
+        if (favorite) 'favorite': true,
       };
 
   factory ReadingRecord.fromJson(Map<String, dynamic> j) => ReadingRecord(
@@ -103,6 +111,7 @@ class ReadingRecord {
             .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
             .toList(),
         tags: ((j['tags'] as List?) ?? const []).cast<String>(),
+        favorite: (j['favorite'] as bool?) ?? false,
       );
 }
 

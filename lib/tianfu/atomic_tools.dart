@@ -6,9 +6,12 @@
 //     BaziSubAgent 仅见 12 个 bazi_* 工具, ZiWeiSubAgent 仅见 12 个 ziwei_* 工具,
 //     QiMenSubAgent 仅见 11 个 qimen_* 工具, 杜绝全量工具列表污染上下文.
 
+import 'package:lunar/lunar.dart';
+
 import '../core/bazi_rules.dart';
 import '../core/qimen.dart';
 import '../core/ziwei_rules.dart';
+import 'models.dart';
 
 class TianfuToolRegistry {
   final Map<String, dynamic>? baziExtras;
@@ -16,6 +19,7 @@ class TianfuToolRegistry {
   final Map<String, dynamic>? qimenExtras;
   final String gender;
   final DateTime? referenceTime;
+  final PartnerSpec? partner;
 
   /// 运行期可由 Agent 主动调用 `qimen_cast_live_chart` 实时起出的当前问事奇门盘。
   Map<String, dynamic>? _liveQiMenExtras;
@@ -26,6 +30,7 @@ class TianfuToolRegistry {
     this.qimenExtras,
     this.gender = '',
     this.referenceTime,
+    this.partner,
   });
 
   /// 当前生效的奇门盘（若 Agent 已实时起局则优先返回实时问事盘，否则返回原盘）。
@@ -38,9 +43,24 @@ class TianfuToolRegistry {
   /// 严格精简在 14~16 个高语义工具内，避免工具列表冗余导致模型选错。
   List<Map<String, dynamic>> toolsForAutonomousAgent() => [
         if (baziExtras != null) ..._baziProgressiveSchemas,
+        if (baziExtras != null && partner != null) _baziCompatibilitySchema,
         if (ziweiExtras != null) ..._ziweiProgressiveSchemas,
         ..._qimenAutonomousSchemas,
       ];
+
+  /// 面向隔离 Multi-Sub-Agent 的严格作用域工具集（「看不到=不存在」）.
+  List<Map<String, dynamic>> toolsForIsolatedSubAgent(String scope) =>
+      switch (scope) {
+        'bazi' => baziExtras != null
+            ? [
+                ..._baziProgressiveSchemas,
+                if (partner != null) _baziCompatibilitySchema,
+              ]
+            : const [],
+        'ziwei' => ziweiExtras != null ? _ziweiProgressiveSchemas : const [],
+        'qimen' => _qimenAutonomousSchemas,
+        _ => const [],
+      };
 
   /// 返回指定流派的 OpenAI `tools` JSON schema 列表.
   List<Map<String, dynamic>> toolsForScope(String scope) {
@@ -67,6 +87,324 @@ class TianfuToolRegistry {
         if (includeQiMen && qimenExtras != null) ..._qimenSchemas.take(5),
       ];
 
+  static final Map<String, dynamic> _baziCompatibilitySchema = _fn(
+    'bazi_compatibility_compare',
+    '【双人合盘】确定性对比命主与合盘对象（完整生辰或仅出生年）的天干五合/生克十神、年日支六冲/六合/相刑/六害及五行互补',
+    properties: {
+      'relation': {'type': 'string', 'description': '关系类型，如 恋人/配偶/亲子/朋友/商业/其他'},
+    },
+  );
+
+  Map<String, dynamic> _executeCompatibilityCompare(
+    Map<String, dynamic> selfBazi,
+    Map<String, dynamic> args,
+  ) {
+    final p = partner;
+    if (p == null) return {'error': '当前未选择合盘对象'};
+    final rel = (args['relation']?.toString() ?? p.relation).trim();
+    final selfPillars =
+        (selfBazi['pillars'] as Map?)?.cast<String, dynamic>() ?? {};
+    final selfDm = (selfBazi['dayMaster'] as String?) ?? '';
+    final selfYearGz = (selfPillars['year'] as String?) ?? '';
+    final selfMonthGz = (selfPillars['month'] as String?) ?? '';
+    final selfDayGz = (selfPillars['day'] as String?) ?? '';
+    final selfHourGz = (selfPillars['hour'] as String?) ?? '';
+
+    const chongPairs = {'子午', '午子', '丑未', '未丑', '寅申', '申寅', '卯酉', '酉卯', '辰戌', '戌辰', '巳亥', '亥巳'};
+    const hePairs = {'子丑', '丑子', '寅亥', '亥寅', '卯戌', '戌卯', '辰酉', '酉辰', '巳申', '申巳', '午未', '未午'};
+    const haiPairs = {'子未', '未子', '丑午', '午丑', '寅巳', '巳寅', '卯辰', '辰卯', '申亥', '亥申', '酉戌', '戌酉'};
+    const ganHePairs = {'甲己', '己甲', '乙庚', '庚乙', '丙辛', '辛丙', '丁壬', '壬丁', '戊癸', '癸戊'};
+    const xingPairs = {'寅巳', '巳寅', '巳申', '申巳', '寅申', '申寅', '丑戌', '戌丑', '戌未', '未戌', '丑未', '未丑', '子卯', '卯子'};
+
+    String pairRelation(String a, String b) {
+      if (a.isEmpty || b.isEmpty) return '';
+      final key = '$a$b';
+      if (chongPairs.contains(key)) return '$a$b六冲';
+      if (hePairs.contains(key)) return '$a$b六合';
+      if (haiPairs.contains(key)) return '$a$b六害';
+      if (xingPairs.contains(key)) return '$a$b相刑';
+      return '';
+    }
+
+    final interactions = <String>[];
+
+    // 模式 A：完整生辰日期
+    final bd = (p.birthDate ?? '').trim();
+    final dmMatch = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})$').firstMatch(bd);
+    if (dmMatch != null) {
+      final py = int.parse(dmMatch.group(1)!);
+      final pm = int.parse(dmMatch.group(2)!);
+      final pd = int.parse(dmMatch.group(3)!);
+      final bt = (p.birthTime ?? '').trim();
+      final tmMatch = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(bt);
+      final hasTime = tmMatch != null;
+      final solar = hasTime
+          ? Solar.fromYmdHms(
+              py, pm, pd, int.parse(tmMatch.group(1)!), int.parse(tmMatch.group(2)!), 0)
+          : Solar.fromYmdHms(py, pm, pd, 12, 0, 0);
+      final ec = solar.getLunar().getEightChar();
+      final pYear = ec.getYear();
+      final pMonth = ec.getMonth();
+      final pDay = ec.getDay();
+      final pHour = hasTime ? ec.getTime() : '';
+      final pDm = pDay.isNotEmpty ? pDay[0] : '';
+
+      final selfToPartner = (selfDm.isNotEmpty && pDm.isNotEmpty)
+          ? tenGodOf(selfDm, pDm)
+          : '';
+      final partnerToSelf = (selfDm.isNotEmpty && pDm.isNotEmpty)
+          ? tenGodOf(pDm, selfDm)
+          : '';
+      if (selfDm.isNotEmpty && pDm.isNotEmpty && ganHePairs.contains('$selfDm$pDm')) {
+        interactions.add('日干五合：$selfDm与$pDm相合（主吸引力与羁绊）');
+      }
+      for (final item in [
+        ('年支', selfYearGz, pYear),
+        ('月支', selfMonthGz, pMonth),
+        ('日支(配偶宫)', selfDayGz, pDay),
+      ]) {
+        if (item.$2.length >= 2 && item.$3.length >= 2) {
+          final r = pairRelation(item.$2[1], item.$3[1]);
+          if (r.isNotEmpty) interactions.add('${item.$1}$r');
+        }
+      }
+      if (selfDayGz.length >= 2 && pDay.length >= 2) {
+        final selfDayEl = zhiElement[selfDayGz[1]] ?? '';
+        final pDayEl = zhiElement[pDay[1]] ?? '';
+        if (selfDayEl.isNotEmpty && selfDayEl == pDayEl) {
+          interactions.add('双方日支同属$selfDayEl，节奏接近');
+        }
+      }
+
+      final selfEls = _countElements([selfYearGz, selfMonthGz, selfDayGz, selfHourGz]);
+      final partnerEls = _countElements([pYear, pMonth, pDay, pHour]);
+      final complement = <String>[];
+      for (final el in const ['木', '火', '土', '金', '水']) {
+        if ((selfEls[el] ?? 0) <= 1 && (partnerEls[el] ?? 0) >= 2) {
+          complement.add('对方补足命主偏弱之$el');
+        }
+        if ((partnerEls[el] ?? 0) <= 1 && (selfEls[el] ?? 0) >= 2) {
+          complement.add('命主补足对方偏弱之$el');
+        }
+      }
+
+      return {
+        'mode': 'full_chart',
+        'relation': rel,
+        'partnerLabel': p.displayLabel,
+        'selfPillars': '$selfYearGz $selfMonthGz $selfDayGz ${selfHourGz.isEmpty ? "—" : selfHourGz}',
+        'partnerPillars': '$pYear $pMonth $pDay ${pHour.isEmpty ? "—" : pHour}',
+        'selfDayMaster': selfDm,
+        'partnerDayMaster': pDm,
+        'tenGodView': '命主看对方日干为「$selfToPartner」，对方看命主日干为「$partnerToSelf」',
+        'interactions': interactions,
+        'elementBalance': {
+          'self': selfEls,
+          'partner': partnerEls,
+          'complementNotes': complement,
+        },
+        'caveat': hasTime ? '双方四柱完整' : '对方未填具体时辰，时柱与子女/晚年契合受限',
+      };
+    }
+
+    // 模式 B：仅填出生年
+    final yr = p.birthYearOnly;
+    if (yr != null && yr >= 1900 && yr <= 2100) {
+      final pYear = Solar.fromYmd(yr, 6, 15).getLunar().getEightChar().getYear();
+      final pGan = pYear.isNotEmpty ? pYear[0] : '';
+      final pZhi = pYear.length >= 2 ? pYear[1] : '';
+      final ganRel = (selfDm.isNotEmpty && pGan.isNotEmpty)
+          ? '对方年干$pGan为命主日干$selfDm之「${tenGodOf(selfDm, pGan)}」'
+          : '';
+      if (selfYearGz.length >= 2 && pZhi.isNotEmpty) {
+        final r = pairRelation(selfYearGz[1], pZhi);
+        if (r.isNotEmpty) interactions.add('年支对照：$r');
+      }
+      if (selfDayGz.length >= 2 && pZhi.isNotEmpty) {
+        final r = pairRelation(selfDayGz[1], pZhi);
+        if (r.isNotEmpty) interactions.add('命主日支×对方年支：$r');
+      }
+      if (selfDm.isNotEmpty && pGan.isNotEmpty && ganHePairs.contains('$selfDm$pGan')) {
+        interactions.add('命主日干与对方年干相合：$selfDm$pGan');
+      }
+      return {
+        'mode': 'birth_year_only',
+        'relation': rel,
+        'partnerLabel': p.displayLabel,
+        'partnerYearGanZhi': pYear,
+        'tenGodView': ganRel,
+        'interactions': interactions,
+        'caveat': '仅提供对方出生年份，只能做年柱与本命年/日柱粗粒度对照，不能推断对方日主与时柱细节。',
+      };
+    }
+
+    return {'error': '合盘对象缺少出生日期或出生年份'};
+  }
+
+  static Map<String, int> _countElements(List<String> gzs) {
+    final m = {'木': 0, '火': 0, '土': 0, '金': 0, '水': 0};
+    for (final gz in gzs) {
+      if (gz.isEmpty) continue;
+      final ge = ganElement[gz[0]];
+      if (ge != null) m[ge] = (m[ge] ?? 0) + 1;
+      if (gz.length >= 2) {
+        final ze = zhiElement[gz[1]];
+        if (ze != null) m[ze] = (m[ze] ?? 0) + 1;
+      }
+    }
+    return m;
+  }
+
+  /// 确定性提取某次工具调用对应的八字六柱动态虚线圈 + 弧线叠加层（供右侧命盘实时绘弧）.
+  static List<BaziRelationOverlay> extractBaziRelationOverlays({
+    required String toolName,
+    required Map<String, dynamic> args,
+    required Map<String, dynamic>? baziExtras,
+    String? daYunGz,
+    String? liuNianGz,
+  }) {
+    if (baziExtras == null) return const [];
+    final pillars =
+        (baziExtras['pillars'] as Map?)?.cast<String, dynamic>() ?? {};
+
+    final cols = <String, String>{
+      if (liuNianGz != null && liuNianGz.length >= 2) 'liunian': liuNianGz,
+      if (daYunGz != null && daYunGz.length >= 2) 'dayun': daYunGz,
+      'year': (pillars['year'] as String?) ?? '',
+      'month': (pillars['month'] as String?) ?? '',
+      'day': (pillars['day'] as String?) ?? '',
+      'hour': (pillars['hour'] as String?) ?? '',
+    };
+
+    const gans = '甲乙丙丁戊己庚辛壬癸';
+    const zhis = '子丑寅卯辰巳午未申酉戌亥';
+    const chongPairs = {'子午', '午子', '丑未', '未丑', '寅申', '申寅', '卯酉', '酉卯', '辰戌', '戌辰', '巳亥', '亥巳'};
+    const hePairs = {'子丑', '丑子', '寅亥', '亥寅', '卯戌', '戌卯', '辰酉', '酉辰', '巳申', '申巳', '午未', '未午'};
+    const haiPairs = {'子未', '未子', '丑午', '午丑', '寅巳', '巳寅', '卯辰', '辰卯', '申亥', '亥申', '酉戌', '戌酉'};
+    const xingPairs = {'寅巳', '巳寅', '巳申', '申巳', '寅申', '申寅', '丑戌', '戌丑', '戌未', '未戌', '丑未', '未丑', '子卯', '卯子'};
+    const halfHePairs = {
+      '申子', '子申', '子辰', '辰子', '寅午', '午寅', '午戌', '戌午',
+      '巳酉', '酉巳', '酉丑', '丑酉', '亥卯', '卯亥', '卯未', '未卯',
+    };
+
+    String? classifyZhi(String a, String b) {
+      final k = '$a$b';
+      if (chongPairs.contains(k)) return '冲';
+      if (hePairs.contains(k)) return '合';
+      if (xingPairs.contains(k)) return '刑';
+      if (halfHePairs.contains(k)) return '会';
+      if (haiPairs.contains(k)) return '害';
+      return null;
+    }
+
+    List<String> findColsFor(String ch, String row) {
+      final out = <String>[];
+      for (final k in const ['liunian', 'dayun', 'year', 'month', 'day', 'hour']) {
+        final gz = cols[k] ?? '';
+        if (gz.length < 2) continue;
+        if (row == 'gan' && gz[0] == ch) out.add(k);
+        if (row == 'zhi' && gz[1] == ch) out.add(k);
+      }
+      return out;
+    }
+
+    final overlays = <BaziRelationOverlay>[];
+    void addUnique(String row, String a, String b, String label) {
+      if (a == b) return;
+      final exists = overlays.any((o) =>
+          o.row == row &&
+          ((o.colA == a && o.colB == b) || (o.colA == b && o.colB == a)));
+      if (!exists) {
+        overlays.add(BaziRelationOverlay(row: row, colA: a, colB: b, label: label));
+      }
+    }
+
+    if (toolName == 'bazi_pair_effect') {
+      final pair = (args['pair']?.toString() ?? '').trim();
+      final label = pair.contains('冲')
+          ? '冲'
+          : (pair.contains('争合') || pair.contains('合')
+              ? '合'
+              : (pair.contains('刑')
+                  ? '刑'
+                  : (pair.contains('会')
+                      ? '会'
+                      : (pair.contains('害') ? '害' : '合'))));
+      final matchedGans = <String>[];
+      final matchedZhis = <String>[];
+      for (var i = 0; i < pair.length; i++) {
+        final ch = pair[i];
+        if (gans.contains(ch) && !matchedGans.contains(ch)) matchedGans.add(ch);
+        if (zhis.contains(ch) && !matchedZhis.contains(ch)) matchedZhis.add(ch);
+      }
+      if (matchedZhis.length >= 2) {
+        final aCols = findColsFor(matchedZhis[0], 'zhi');
+        final bCols = findColsFor(matchedZhis[1], 'zhi');
+        for (final ca in aCols) {
+          for (final cb in bCols) {
+            addUnique('zhi', ca, cb, label);
+          }
+        }
+      } else if (matchedGans.length >= 2) {
+        final aCols = findColsFor(matchedGans[0], 'gan');
+        final bCols = findColsFor(matchedGans[1], 'gan');
+        for (final ca in aCols) {
+          for (final cb in bCols) {
+            addUnique('gan', ca, cb, label);
+          }
+        }
+      }
+      return overlays.take(3).toList();
+    }
+
+    if (toolName == 'bazi_query_dayun' && cols.containsKey('dayun')) {
+      final dyZhi = cols['dayun']![1];
+      for (final target in const ['hour', 'day', 'month', 'year']) {
+        final tgz = cols[target] ?? '';
+        if (tgz.length < 2) continue;
+        final rel = classifyZhi(dyZhi, tgz[1]);
+        if (rel != null) {
+          addUnique('zhi', 'dayun', target, rel);
+          if (overlays.length >= 2) break;
+        }
+      }
+      return overlays;
+    }
+
+    if (toolName == 'bazi_query_liunian' && cols.containsKey('liunian')) {
+      final lnZhi = cols['liunian']![1];
+      for (final target in const ['day', 'dayun', 'month', 'year', 'hour']) {
+        final tgz = cols[target] ?? '';
+        if (tgz.length < 2) continue;
+        final rel = classifyZhi(lnZhi, tgz[1]);
+        if (rel != null) {
+          addUnique('zhi', 'liunian', target, rel);
+          if (overlays.length >= 2) break;
+        }
+      }
+      return overlays;
+    }
+
+    if (toolName == 'bazi_list_natal_pairs') {
+      const natal = ['year', 'month', 'day', 'hour'];
+      for (var i = 0; i < natal.length; i++) {
+        final a = cols[natal[i]] ?? '';
+        if (a.length < 2) continue;
+        for (var j = i + 1; j < natal.length; j++) {
+          final b = cols[natal[j]] ?? '';
+          if (b.length < 2) continue;
+          final rel = classifyZhi(a[1], b[1]);
+          if (rel == '冲' || rel == '合') {
+            addUnique('zhi', natal[i], natal[j], rel!);
+            if (overlays.length >= 2) return overlays;
+          }
+        }
+      }
+    }
+
+    return overlays;
+  }
+
   /// 生成与原版 Tianfu UI 一致的中文语义工具胶囊 (badge, displayTitle).
   static (String badge, String title) describeToolCall(
     String toolName,
@@ -88,6 +426,9 @@ class TianfuToolRegistry {
         final y = args['year']?.toString() ?? '';
         final aspect = args['aspect']?.toString() ?? '干支十神与原局合会害';
         return ('查询大运', '${y.isNotEmpty ? '$y年所在' : ''}大运$aspect');
+      case 'bazi_compatibility_compare':
+        final rel = (args['relation']?.toString() ?? '关系').trim();
+        return ('双人合盘', '对比双方命盘日主/地支合克与$rel契合度');
       case 'bazi_query_liunian':
         final y = args['year']?.toString() ?? '';
         final aspect = args['aspect']?.toString() ?? '干支十神与刑冲激荡';
@@ -179,6 +520,8 @@ class TianfuToolRegistry {
           targetYear: _parseInt(args['year']),
           daYunGz: args['dayun_gz']?.toString(),
         );
+      case 'bazi_compatibility_compare':
+        return _executeCompatibilityCompare(ex, args);
       case 'bazi_query_liunian':
         final year = _parseInt(args['year']) ?? DateTime.now().year;
         return BaziRuleEngine.queryLiuNianDetail(ex, year);

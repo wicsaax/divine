@@ -40,6 +40,105 @@ const Set<String> kTianfuSupportedEngineIds = {
 bool supportsTianfuMode(String engineId) =>
     kTianfuSupportedEngineIds.contains(engineId);
 
+/// 对话场景入口（对齐三枚场景胶囊：近期决策 / 命途推演 / 双人合盘）.
+enum TianfuScenario {
+  recentDecisions('recent_decisions', '近期决策', 'Recent Decisions'),
+  lifeTracking('life_tracking', '命途推演', 'Life Tracking'),
+  oneOnOne('one_on_one', '双人合盘', 'One-on-One');
+
+  const TianfuScenario(this.storageKey, this.labelZh, this.labelEn);
+
+  final String storageKey;
+  final String labelZh;
+  final String labelEn;
+
+  static TianfuScenario fromStorage(String? raw) {
+    for (final s in TianfuScenario.values) {
+      if (s.storageKey == raw || s.name == raw) return s;
+    }
+    return TianfuScenario.lifeTracking;
+  }
+}
+
+/// 双人合盘对象规格（支持完整档案或仅填出生年）.
+class PartnerSpec {
+  final String name;
+  final String? birthDate;
+  final String? birthTime;
+  final String? gender;
+  final String? birthPlace;
+  final int? birthYearOnly;
+  final String relation; // 恋人 / 配偶 / 亲子 / 朋友 / 商业 / 其他
+
+  const PartnerSpec({
+    required this.name,
+    this.birthDate,
+    this.birthTime,
+    this.gender,
+    this.birthPlace,
+    this.birthYearOnly,
+    this.relation = '恋人',
+  });
+
+  String get displayLabel {
+    final who = name.trim().isNotEmpty
+        ? name.trim()
+        : (birthYearOnly != null ? '$birthYearOnly年生' : '对方');
+    return relation.trim().isNotEmpty ? '$who · $relation' : who;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (birthDate != null && birthDate!.isNotEmpty) 'birthDate': birthDate,
+        if (birthTime != null && birthTime!.isNotEmpty) 'birthTime': birthTime,
+        if (gender != null && gender!.isNotEmpty) 'gender': gender,
+        if (birthPlace != null && birthPlace!.isNotEmpty)
+          'birthPlace': birthPlace,
+        if (birthYearOnly != null) 'birthYearOnly': birthYearOnly,
+        'relation': relation,
+      };
+
+  factory PartnerSpec.fromJson(Map<String, dynamic> j) => PartnerSpec(
+        name: (j['name'] as String?) ?? '',
+        birthDate: j['birthDate'] as String?,
+        birthTime: j['birthTime'] as String?,
+        gender: j['gender'] as String?,
+        birthPlace: j['birthPlace'] as String?,
+        birthYearOnly: j['birthYearOnly'] as int?,
+        relation: (j['relation'] as String?) ?? '恋人',
+      );
+}
+
+/// 八字六柱表上动态绘制的干支刑冲合会弧线叠加层.
+class BaziRelationOverlay {
+  final String row; // 'gan' | 'zhi'
+  final String colA; // 'liunian' | 'dayun' | 'year' | 'month' | 'day' | 'hour'
+  final String colB;
+  final String label; // '冲' | '合' | '刑' | '会' | '害' | '克'
+
+  const BaziRelationOverlay({
+    required this.row,
+    required this.colA,
+    required this.colB,
+    required this.label,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'row': row,
+        'colA': colA,
+        'colB': colB,
+        'label': label,
+      };
+
+  factory BaziRelationOverlay.fromJson(Map<String, dynamic> j) =>
+      BaziRelationOverlay(
+        row: (j['row'] as String?) ?? 'zhi',
+        colA: (j['colA'] as String?) ?? 'month',
+        colB: (j['colB'] as String?) ?? 'hour',
+        label: (j['label'] as String?) ?? '合',
+      );
+}
+
 /// 单次确定性原子工具调用记录.
 class TianfuToolCallRecord {
   final String agentId;
@@ -47,10 +146,12 @@ class TianfuToolCallRecord {
   final Map<String, dynamic> arguments;
   final String resultSummary;
   final int durationMs;
-  /// 天府语义化工具徽标 (如 '分析流通' / '排布命盘' / '检查命盘' / '查询大运' / '查询流年' / '查询星曜').
+  /// 语义化工具徽标 (如 '分析流通' / '排布命盘' / '检查命盘' / '查询大运' / '查询流年' / '查询星曜').
   final String categoryBadge;
   /// 面向用户的中文工具标题 (如 '命主八字原局流通关系' / '2027流年命宫星曜及大限层级').
   final String displayTitle;
+  /// 关联的右侧命盘步骤快照序号 (1-based, 点击工具条可跳转到该帧盘面).
+  final int? chartStepIndex;
 
   const TianfuToolCallRecord({
     required this.agentId,
@@ -60,7 +161,19 @@ class TianfuToolCallRecord {
     this.durationMs = 0,
     this.categoryBadge = '',
     this.displayTitle = '',
+    this.chartStepIndex,
   });
+
+  TianfuToolCallRecord copyWith({int? chartStepIndex}) => TianfuToolCallRecord(
+        agentId: agentId,
+        toolName: toolName,
+        arguments: arguments,
+        resultSummary: resultSummary,
+        durationMs: durationMs,
+        categoryBadge: categoryBadge,
+        displayTitle: displayTitle,
+        chartStepIndex: chartStepIndex ?? this.chartStepIndex,
+      );
 
   Map<String, dynamic> toJson() => {
         'agentId': agentId,
@@ -70,6 +183,7 @@ class TianfuToolCallRecord {
         'durationMs': durationMs,
         if (categoryBadge.isNotEmpty) 'categoryBadge': categoryBadge,
         if (displayTitle.isNotEmpty) 'displayTitle': displayTitle,
+        if (chartStepIndex != null) 'chartStepIndex': chartStepIndex,
       };
 
   factory TianfuToolCallRecord.fromJson(Map<String, dynamic> j) =>
@@ -82,6 +196,7 @@ class TianfuToolCallRecord {
         durationMs: (j['durationMs'] as int?) ?? 0,
         categoryBadge: (j['categoryBadge'] as String?) ?? '',
         displayTitle: (j['displayTitle'] as String?) ?? '',
+        chartStepIndex: j['chartStepIndex'] as int?,
       );
 }
 
@@ -212,6 +327,10 @@ class TianfuLiveChartState {
   final String? activeZiWeiDaXianZhi;
   final String? activeZiWeiLiuNianZhi;
   final List<String> activeZiWeiHighlightZhis;
+  /// 当前查询的紫微宫位角色 (如 '命宫' / '官禄' / '财帛' / '夫妻').
+  final String? activeZiWeiQueriedRole;
+  /// 八字六柱表动态虚线圈与刑冲合会弧线叠加层.
+  final List<BaziRelationOverlay> baziHighlights;
   final Map<String, dynamic>? liveQiMenChart;
   final String? qimenQueryLabel;
   final int? qimenSelfPalace;
@@ -234,6 +353,8 @@ class TianfuLiveChartState {
     this.activeZiWeiDaXianZhi,
     this.activeZiWeiLiuNianZhi,
     this.activeZiWeiHighlightZhis = const [],
+    this.activeZiWeiQueriedRole,
+    this.baziHighlights = const [],
     this.liveQiMenChart,
     this.qimenQueryLabel,
     this.qimenSelfPalace,
@@ -272,6 +393,11 @@ class TianfuLiveChartState {
       activeZiWeiHighlightZhis: next.activeZiWeiHighlightZhis.isNotEmpty
           ? next.activeZiWeiHighlightZhis
           : activeZiWeiHighlightZhis,
+      activeZiWeiQueriedRole:
+          next.activeZiWeiQueriedRole ?? activeZiWeiQueriedRole,
+      baziHighlights: next.baziHighlights.isNotEmpty
+          ? next.baziHighlights
+          : baziHighlights,
       liveQiMenChart: hasNextQiMen ? next.liveQiMenChart : liveQiMenChart,
       qimenQueryLabel: hasNextQiMen ? next.qimenQueryLabel : qimenQueryLabel,
       qimenSelfPalace: hasNextQiMen ? next.qimenSelfPalace : qimenSelfPalace,
@@ -300,6 +426,11 @@ class TianfuLiveChartState {
           'activeZiWeiLiuNianZhi': activeZiWeiLiuNianZhi,
         if (activeZiWeiHighlightZhis.isNotEmpty)
           'activeZiWeiHighlightZhis': activeZiWeiHighlightZhis,
+        if (activeZiWeiQueriedRole != null &&
+            activeZiWeiQueriedRole!.isNotEmpty)
+          'activeZiWeiQueriedRole': activeZiWeiQueriedRole,
+        if (baziHighlights.isNotEmpty)
+          'baziHighlights': baziHighlights.map((e) => e.toJson()).toList(),
         if (liveQiMenChart != null) 'liveQiMenChart': liveQiMenChart,
         if (qimenQueryLabel != null) 'qimenQueryLabel': qimenQueryLabel,
         if (qimenSelfPalace != null) 'qimenSelfPalace': qimenSelfPalace,
@@ -331,6 +462,12 @@ class TianfuLiveChartState {
         activeZiWeiLiuNianZhi: j['activeZiWeiLiuNianZhi'] as String?,
         activeZiWeiHighlightZhis:
             ((j['activeZiWeiHighlightZhis'] as List?) ?? const []).cast<String>(),
+        activeZiWeiQueriedRole: j['activeZiWeiQueriedRole'] as String?,
+        baziHighlights: ((j['baziHighlights'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                BaziRelationOverlay.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
         liveQiMenChart:
             (j['liveQiMenChart'] as Map?)?.cast<String, dynamic>(),
         qimenQueryLabel: j['qimenQueryLabel'] as String?,
@@ -340,6 +477,44 @@ class TianfuLiveChartState {
         preferredTab: (j['preferredTab'] as String?) ?? 'bazi_qimen',
         badgeLabel: (j['badgeLabel'] as String?) ?? '原局',
         updatedAtMs: (j['updatedAtMs'] as int?) ?? 0,
+      );
+}
+
+/// 单帧实时命盘步进快照（绑定底部 Step X/N 滑块回放与左侧工具点击联动）.
+class ChartStepSnapshot {
+  final int stepIndex; // 1-based
+  final String categoryTag; // 'Ziwei' | 'BaZi' | 'BaZi Qimen' | 'Report'
+  final String title;
+  final String toolName;
+  final TianfuLiveChartState liveState;
+
+  const ChartStepSnapshot({
+    required this.stepIndex,
+    required this.categoryTag,
+    required this.title,
+    this.toolName = '',
+    required this.liveState,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'stepIndex': stepIndex,
+        'categoryTag': categoryTag,
+        'title': title,
+        if (toolName.isNotEmpty) 'toolName': toolName,
+        'liveState': liveState.toJson(),
+      };
+
+  factory ChartStepSnapshot.fromJson(Map<String, dynamic> j) =>
+      ChartStepSnapshot(
+        stepIndex: (j['stepIndex'] as int?) ?? 1,
+        categoryTag: (j['categoryTag'] as String?) ?? 'BaZi Qimen',
+        title: (j['title'] as String?) ?? '',
+        toolName: (j['toolName'] as String?) ?? '',
+        liveState: j['liveState'] is Map
+            ? TianfuLiveChartState.fromJson(
+                Map<String, dynamic>.from(j['liveState'] as Map),
+              )
+            : const TianfuLiveChartState(),
       );
 }
 
@@ -574,6 +749,8 @@ class TianfuHarnessTrace {
   final int totalDurationMs;
   final int thinkingSeconds;
   final TianfuLiveChartState? liveChartState;
+  final List<ChartStepSnapshot> chartSteps;
+  final List<String> followUpSuggestions;
 
   const TianfuHarnessTrace({
     required this.mode,
@@ -593,6 +770,8 @@ class TianfuHarnessTrace {
     this.totalDurationMs = 0,
     this.thinkingSeconds = 0,
     this.liveChartState,
+    this.chartSteps = const [],
+    this.followUpSuggestions = const [],
   });
 
   String get formattedThinkingDuration {
@@ -631,6 +810,10 @@ class TianfuHarnessTrace {
         'totalDurationMs': totalDurationMs,
         if (thinkingSeconds > 0) 'thinkingSeconds': thinkingSeconds,
         if (liveChartState != null) 'liveChartState': liveChartState!.toJson(),
+        if (chartSteps.isNotEmpty)
+          'chartSteps': chartSteps.map((s) => s.toJson()).toList(),
+        if (followUpSuggestions.isNotEmpty)
+          'followUpSuggestions': followUpSuggestions,
       };
 
   factory TianfuHarnessTrace.fromJson(Map<String, dynamic> j) =>
@@ -670,6 +853,12 @@ class TianfuHarnessTrace {
                 Map<String, dynamic>.from(j['liveChartState'] as Map),
               )
             : null,
+        chartSteps: ((j['chartSteps'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => ChartStepSnapshot.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        followUpSuggestions:
+            ((j['followUpSuggestions'] as List?) ?? const []).cast<String>(),
       );
 }
 

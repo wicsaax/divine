@@ -1,9 +1,12 @@
 // 八字四柱视觉化: 4 根竖直柱 (年/月/日/时), 天干在上, 地支在下,
 // 按五行配色, 日柱高亮金边, 逐柱"立起"动画.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import '../../core/bazi_rules.dart';
 import '../../tianfu/models.dart';
+import '../theme/tianfu_theme.dart';
 import 'animated_reveal.dart';
 
 // 天干 → 五行
@@ -278,9 +281,10 @@ class _Pillar extends StatelessWidget {
   }
 }
 
-/// 1:1 复刻 Tianfu「八字奇门」顶部动态排盘表:
-/// 原局默认 4 列 (年柱/月柱/日柱/时柱), 当对话提及流年或大运时左侧动态滑入「流年」「大运」列,
-/// 展示主星 / 天干 / 地支 / 藏干十神五行着色表.
+/// 像素级复刻 Tianfu「八字奇门」顶部常驻 6 列动态排盘表:
+/// 始终展示 流年 | 大运 | 年柱 | 月柱 | 日柱 | 时柱 6 列;
+/// 原局时流年/大运显示淡灰 `-`, 切到流年/大运步实时填充干支/主星/藏干,
+/// 并支持按 `liveState.baziHighlights` 在表体上层动态绘制虚线圈与贝塞尔弧线关系标记 (冲/合/刑/会/害).
 class BaziDynamicTable extends StatelessWidget {
   final Map<String, dynamic> bazi;
   final TianfuLiveChartState? liveState;
@@ -290,15 +294,6 @@ class BaziDynamicTable extends StatelessWidget {
     required this.bazi,
     this.liveState,
   });
-
-  static Color _wuxingColor(String? el) => switch (el) {
-        '木' => const Color(0xFF2E7D32),
-        '火' => const Color(0xFFC0392B),
-        '土' => const Color(0xFF9C7B52),
-        '金' => const Color(0xFFE09F24),
-        '水' => const Color(0xFF2B6CB0),
-        _ => const Color(0xFF64748B),
-      };
 
   static List<Map<String, String>> _hiddenForBranch(
     String dayMaster,
@@ -312,8 +307,8 @@ class BaziDynamicTable extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final pal = TianfuPalette.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final pillars = (bazi['pillars'] as Map).cast<String, dynamic>();
     final dm = (bazi['dayMaster'] as String?) ?? '';
     final gender = (bazi['gender'] as String?) ?? '';
@@ -324,331 +319,378 @@ class BaziDynamicTable extends StatelessWidget {
     final dayGz = (pillars['day'] as String?) ?? '';
     final hourGz = (pillars['hour'] as String?) ?? '';
 
-    final cols = <_BaziCol>[];
-    final hasDynamic = liveState != null &&
-        ((liveState!.activeLiuNianGz ?? '').length >= 2 ||
-            (liveState!.activeDaYunGz ?? '').length >= 2);
+    final lnGz = liveState?.activeLiuNianGz ?? '';
+    final dyGz = liveState?.activeDaYunGz ?? '';
+    final hasLn = lnGz.length >= 2;
+    final hasDy = dyGz.length >= 2;
 
-    if (liveState != null && (liveState!.activeLiuNianGz ?? '').length >= 2) {
-      final lnGz = liveState!.activeLiuNianGz!;
-      cols.add(_BaziCol(
-        header: liveState!.activeYear != null ? '流年' : '流年',
-        subHeader: liveState!.activeYear?.toString(),
-        mainStar: liveState!.activeLiuNianShiShen ?? tenGodOf(dm, lnGz[0]),
-        gan: lnGz[0],
-        zhi: lnGz[1],
-        hidden: liveState!.activeLiuNianHidden.isNotEmpty
-            ? liveState!.activeLiuNianHidden
-            : _hiddenForBranch(dm, lnGz[1]),
-        isDynamic: true,
-      ));
-    }
-    if (liveState != null && (liveState!.activeDaYunGz ?? '').length >= 2) {
-      final dyGz = liveState!.activeDaYunGz!;
-      cols.add(_BaziCol(
-        header: '大运',
-        mainStar: liveState!.activeDaYunShiShen ?? tenGodOf(dm, dyGz[0]),
-        gan: dyGz[0],
-        zhi: dyGz[1],
-        hidden: liveState!.activeDaYunHidden.isNotEmpty
-            ? liveState!.activeDaYunHidden
-            : _hiddenForBranch(dm, dyGz[1]),
-        isDynamic: true,
-      ));
-    }
-
-    cols.addAll([
+    final cols = <_BaziCol>[
       _BaziCol(
+        keyId: 'liunian',
+        header: '流年',
+        subHeader: hasLn ? liveState?.activeYear?.toString() : null,
+        mainStar: hasLn
+            ? (liveState!.activeLiuNianShiShen ?? tenGodOf(dm, lnGz[0]))
+            : '-',
+        gan: hasLn ? lnGz[0] : '-',
+        zhi: hasLn ? lnGz[1] : '-',
+        hidden: hasLn
+            ? (liveState!.activeLiuNianHidden.isNotEmpty
+                ? liveState!.activeLiuNianHidden
+                : _hiddenForBranch(dm, lnGz[1]))
+            : const [],
+        isDynamic: hasLn,
+        isEmpty: !hasLn,
+      ),
+      _BaziCol(
+        keyId: 'dayun',
+        header: '大运',
+        mainStar: hasDy
+            ? (liveState!.activeDaYunShiShen ?? tenGodOf(dm, dyGz[0]))
+            : '-',
+        gan: hasDy ? dyGz[0] : '-',
+        zhi: hasDy ? dyGz[1] : '-',
+        hidden: hasDy
+            ? (liveState!.activeDaYunHidden.isNotEmpty
+                ? liveState!.activeDaYunHidden
+                : _hiddenForBranch(dm, dyGz[1]))
+            : const [],
+        isDynamic: hasDy,
+        isEmpty: !hasDy,
+      ),
+      _BaziCol(
+        keyId: 'year',
         header: '年柱',
-        mainStar: yearGz.isNotEmpty ? tenGodOf(dm, yearGz[0]) : '',
-        gan: yearGz.isNotEmpty ? yearGz[0] : '—',
-        zhi: yearGz.length > 1 ? yearGz[1] : '—',
+        mainStar: yearGz.isNotEmpty ? tenGodOf(dm, yearGz[0]) : '-',
+        gan: yearGz.isNotEmpty ? yearGz[0] : '-',
+        zhi: yearGz.length > 1 ? yearGz[1] : '-',
         hidden: yearGz.length > 1 ? _hiddenForBranch(dm, yearGz[1]) : const [],
       ),
       _BaziCol(
+        keyId: 'month',
         header: '月柱',
-        mainStar: monthGz.isNotEmpty ? tenGodOf(dm, monthGz[0]) : '',
-        gan: monthGz.isNotEmpty ? monthGz[0] : '—',
-        zhi: monthGz.length > 1 ? monthGz[1] : '—',
+        mainStar: monthGz.isNotEmpty ? tenGodOf(dm, monthGz[0]) : '-',
+        gan: monthGz.isNotEmpty ? monthGz[0] : '-',
+        zhi: monthGz.length > 1 ? monthGz[1] : '-',
         hidden:
             monthGz.length > 1 ? _hiddenForBranch(dm, monthGz[1]) : const [],
       ),
       _BaziCol(
+        keyId: 'day',
         header: '日柱',
         mainStar: dmRole,
-        gan: dayGz.isNotEmpty ? dayGz[0] : '—',
-        zhi: dayGz.length > 1 ? dayGz[1] : '—',
+        gan: dayGz.isNotEmpty ? dayGz[0] : '-',
+        zhi: dayGz.length > 1 ? dayGz[1] : '-',
         hidden: dayGz.length > 1 ? _hiddenForBranch(dm, dayGz[1]) : const [],
         isDayMaster: true,
       ),
       _BaziCol(
+        keyId: 'hour',
         header: '时柱',
         mainStar:
-            hourGz.isNotEmpty && hourGz != '—' ? tenGodOf(dm, hourGz[0]) : '—',
-        gan: hourGz.isNotEmpty && hourGz != '—' ? hourGz[0] : '—',
-        zhi: hourGz.length > 1 ? hourGz[1] : '—',
+            hourGz.isNotEmpty && hourGz != '—' ? tenGodOf(dm, hourGz[0]) : '-',
+        gan: hourGz.isNotEmpty && hourGz != '—' ? hourGz[0] : '-',
+        zhi: hourGz.length > 1 ? hourGz[1] : '-',
         hidden: hourGz.length > 1 ? _hiddenForBranch(dm, hourGz[1]) : const [],
       ),
-    ]);
+    ];
 
-    final borderCol = theme.colorScheme.outlineVariant.withValues(alpha: 0.75);
-    final labelStyle = theme.textTheme.bodySmall?.copyWith(
-      fontSize: 11,
-      color: theme.colorScheme.onSurfaceVariant,
+    final borderCol = pal.border.withValues(alpha: isDark ? 0.72 : 0.9);
+    final labelStyle = TextStyle(
+      fontSize: 10.5,
+      color: pal.mutedForeground,
+      fontWeight: FontWeight.w400,
     );
+    final highlights = liveState?.baziHighlights ?? const <BaziRelationOverlay>[];
+    const labelColW = 32.0;
+    const starRowH = 26.0;
+    const ganRowH = 34.0;
+    const zhiRowH = 34.0;
 
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOut,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // 列标题行
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Row(
-              children: [
-                const SizedBox(width: 34),
-                for (final col in cols)
-                  Expanded(
-                    child: Column(
-                      children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 6 列标题行
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Row(
+            children: [
+              const SizedBox(width: labelColW),
+              for (final col in cols)
+                Expanded(
+                  child: Column(
+                    children: [
+                      Text(
+                        col.header,
+                        textAlign: TextAlign.center,
+                        style: labelStyle.copyWith(
+                          color: col.isDynamic
+                              ? pal.brandAmber
+                              : pal.mutedForeground,
+                          fontWeight: col.isDynamic || col.isDayMaster
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                      if (col.subHeader != null)
                         Text(
-                          col.header,
-                          textAlign: TextAlign.center,
-                          style: labelStyle?.copyWith(
-                            fontWeight: col.isDynamic || col.isDayMaster
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: col.isDynamic
-                                ? const Color(0xFFB45309)
-                                : theme.colorScheme.onSurfaceVariant,
+                          col.subHeader!,
+                          style: TextStyle(
+                            fontSize: 9,
+                            color: pal.brandAmber.withValues(alpha: 0.9),
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (col.subHeader != null)
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // 表体 + 动态刑冲合会虚线圈与弧线叠加层
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Column(
+              children: [
+                _labeledRow(
+                  labelColW: labelColW,
+                  fixedHeight: starRowH,
+                  label: '主星',
+                  labelStyle: labelStyle,
+                  cols: cols,
+                  borderCol: borderCol,
+                  bgColor: pal.drawerContent,
+                  pal: pal,
+                  isFirst: true,
+                  isLast: false,
+                  builder: (col) => Text(
+                    col.mainStar.isEmpty ? '-' : col.mainStar,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: col.isEmpty
+                          ? FontWeight.w400
+                          : (col.isDayMaster || col.isDynamic
+                              ? FontWeight.w600
+                              : FontWeight.w500),
+                      color: col.isEmpty ? pal.placeholder : pal.foreground,
+                    ),
+                  ),
+                ),
+                _labeledRow(
+                  labelColW: labelColW,
+                  fixedHeight: ganRowH,
+                  label: '天干',
+                  labelStyle: labelStyle,
+                  cols: cols,
+                  borderCol: borderCol,
+                  bgColor: pal.drawerContent,
+                  pal: pal,
+                  isFirst: false,
+                  isLast: false,
+                  builder: (col) => Text(
+                    col.gan,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: col.isEmpty ? 13 : 17,
+                      fontWeight: FontWeight.w600,
+                      color: col.isEmpty
+                          ? pal.placeholder
+                          : pal.wuxingColor(ganElement[col.gan]),
+                      height: 1.05,
+                    ),
+                  ),
+                ),
+                _labeledRow(
+                  labelColW: labelColW,
+                  fixedHeight: zhiRowH,
+                  label: '地支',
+                  labelStyle: labelStyle,
+                  cols: cols,
+                  borderCol: borderCol,
+                  bgColor: pal.drawerContent,
+                  pal: pal,
+                  isFirst: false,
+                  isLast: false,
+                  builder: (col) => Text(
+                    col.zhi,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: col.isEmpty ? 13 : 17,
+                      fontWeight: FontWeight.w600,
+                      color: col.isEmpty
+                          ? pal.placeholder
+                          : pal.wuxingColor(zhiElement[col.zhi]),
+                      height: 1.05,
+                    ),
+                  ),
+                ),
+                _labeledRow(
+                  labelColW: labelColW,
+                  label: '藏干',
+                  labelStyle: labelStyle,
+                  cols: cols,
+                  borderCol: borderCol,
+                  bgColor: pal.drawerContent,
+                  pal: pal,
+                  isFirst: false,
+                  isLast: true,
+                  builder: (col) => Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 2,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (col.hidden.isEmpty)
                           Text(
-                            col.subHeader!,
+                            '-',
                             style: TextStyle(
-                              fontSize: 9.5,
-                              color: const Color(0xFFB45309).withValues(alpha: 0.85),
-                              fontWeight: FontWeight.w600,
+                              fontSize: 11,
+                              color: pal.placeholder,
                             ),
-                          ),
+                          )
+                        else
+                          for (final h in col.hidden)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 1.2),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: RichText(
+                                  text: TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: h['gan'] ?? '',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: pal.wuxingColor(
+                                            ganElement[h['gan']],
+                                          ),
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: ' ${h['shiShen'] ?? ''}',
+                                        style: TextStyle(
+                                          fontSize: 9.5,
+                                          color: pal.mutedForeground,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                       ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (highlights.isNotEmpty)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _BaziRelationArcPainter(
+                      overlays: highlights,
+                      labelColW: labelColW,
+                      ganCenterY: starRowH + ganRowH / 2,
+                      zhiCenterY: starRowH + ganRowH + zhiRowH / 2,
+                      strokeColor: isDark
+                          ? const Color(0xFFD8D8D8)
+                          : const Color(0xFF4B5563),
+                      badgeBg: isDark
+                          ? const Color(0xFF282828)
+                          : const Color(0xFFF3F4F6),
+                      badgeFg: isDark ? Colors.white : const Color(0xFF111827),
+                      borderColor: pal.border,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _labeledRow({
+    required double labelColW,
+    double? fixedHeight,
+    required String label,
+    required TextStyle labelStyle,
+    required List<_BaziCol> cols,
+    required Color borderCol,
+    required Color bgColor,
+    required TianfuPalette pal,
+    required bool isFirst,
+    required bool isLast,
+    required Widget Function(_BaziCol col) builder,
+  }) {
+    final rowContent = Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: labelColW,
+          child: Center(child: Text(label, style: labelStyle)),
+        ),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: bgColor,
+              border: Border(
+                top: BorderSide(
+                  color: borderCol,
+                  width: isFirst ? 0.85 : 0.55,
+                ),
+                left: BorderSide(color: borderCol, width: 0.85),
+                right: BorderSide(color: borderCol, width: 0.85),
+                bottom: isLast
+                    ? BorderSide(color: borderCol, width: 0.85)
+                    : BorderSide.none,
+              ),
+              borderRadius: BorderRadius.vertical(
+                top: isFirst ? const Radius.circular(6) : Radius.zero,
+                bottom: isLast ? const Radius.circular(6) : Radius.zero,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < cols.length; i++)
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: cols[i].isDynamic
+                            ? pal.brandAmber.withValues(alpha: 0.06)
+                            : null,
+                        border: i > 0
+                            ? Border(
+                                left: BorderSide(color: borderCol, width: 0.55),
+                              )
+                            : null,
+                      ),
+                      alignment: Alignment.center,
+                      child: builder(cols[i]),
                     ),
                   ),
               ],
             ),
           ),
-          // 表体: 主星 / 天干 / 地支 / 藏干 (每行自带左侧行标签，避免滚动容器内 unbounded height)
-          Column(
-            children: [
-              _labeledRow(
-                label: '主星',
-                labelStyle: labelStyle,
-                cols: cols,
-                borderCol: borderCol,
-                bgColor: isDark
-                    ? theme.colorScheme.surfaceContainerLow
-                    : Colors.white,
-                isFirst: true,
-                isLast: false,
-                builder: (col) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Text(
-                    col.mainStar.isEmpty ? '—' : col.mainStar,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: hasDynamic ? 11.5 : 12.5,
-                      fontWeight: col.isDayMaster || col.isDynamic
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                  ),
-                ),
-              ),
-              _labeledRow(
-                label: '天干',
-                labelStyle: labelStyle,
-                cols: cols,
-                borderCol: borderCol,
-                bgColor: isDark
-                    ? theme.colorScheme.surfaceContainerLow
-                    : Colors.white,
-                isFirst: false,
-                isLast: false,
-                builder: (col) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Text(
-                    col.gan,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: hasDynamic ? 20 : 22,
-                      fontWeight: FontWeight.w700,
-                      color: _wuxingColor(ganElement[col.gan]),
-                      height: 1.1,
-                    ),
-                  ),
-                ),
-              ),
-              _labeledRow(
-                label: '地支',
-                labelStyle: labelStyle,
-                cols: cols,
-                borderCol: borderCol,
-                bgColor: isDark
-                    ? theme.colorScheme.surfaceContainerLow
-                    : Colors.white,
-                isFirst: false,
-                isLast: false,
-                builder: (col) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Text(
-                    col.zhi,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: hasDynamic ? 20 : 22,
-                      fontWeight: FontWeight.w700,
-                      color: _wuxingColor(zhiElement[col.zhi]),
-                      height: 1.1,
-                    ),
-                  ),
-                ),
-              ),
-              _labeledRow(
-                label: '藏干',
-                labelStyle: labelStyle,
-                cols: cols,
-                borderCol: borderCol,
-                bgColor: isDark
-                    ? theme.colorScheme.surfaceContainerLow
-                    : Colors.white,
-                isFirst: false,
-                isLast: true,
-                builder: (col) => Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 6,
-                    horizontal: 2,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (col.hidden.isEmpty)
-                        Text('—', style: labelStyle)
-                      else
-                        for (final h in col.hidden)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 1),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: RichText(
-                                text: TextSpan(
-                                  children: [
-                                    TextSpan(
-                                      text: h['gan'] ?? '',
-                                      style: TextStyle(
-                                        fontSize: hasDynamic ? 10.5 : 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: _wuxingColor(
-                                          ganElement[h['gan']],
-                                        ),
-                                      ),
-                                    ),
-                                    TextSpan(
-                                      text: ' ${h['shiShen'] ?? ''}',
-                                      style: TextStyle(
-                                        fontSize: hasDynamic ? 9.5 : 10.5,
-                                        color:
-                                            theme.colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+        ),
+      ],
     );
-  }
-
-  Widget _labeledRow({
-    required String label,
-    required TextStyle? labelStyle,
-    required List<_BaziCol> cols,
-    required Color borderCol,
-    required Color bgColor,
-    required bool isFirst,
-    required bool isLast,
-    required Widget Function(_BaziCol col) builder,
-  }) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: 34,
-            child: Center(child: Text(label, style: labelStyle)),
-          ),
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: bgColor,
-                border: Border(
-                  top: BorderSide(
-                    color: borderCol,
-                    width: isFirst ? 0.9 : 0.6,
-                  ),
-                  left: BorderSide(color: borderCol, width: 0.9),
-                  right: BorderSide(color: borderCol, width: 0.9),
-                  bottom: isLast
-                      ? BorderSide(color: borderCol, width: 0.9)
-                      : BorderSide.none,
-                ),
-                borderRadius: BorderRadius.vertical(
-                  top: isFirst ? const Radius.circular(4) : Radius.zero,
-                  bottom: isLast ? const Radius.circular(4) : Radius.zero,
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < cols.length; i++)
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: cols[i].isDynamic
-                              ? const Color(0xFFF59E0B).withValues(alpha: 0.06)
-                              : null,
-                          border: i > 0
-                              ? Border(
-                                  left:
-                                      BorderSide(color: borderCol, width: 0.6),
-                                )
-                              : null,
-                        ),
-                        alignment: Alignment.center,
-                        child: builder(cols[i]),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+    if (fixedHeight != null) {
+      return SizedBox(height: fixedHeight, child: rowContent);
+    }
+    return IntrinsicHeight(child: rowContent);
   }
 }
 
 class _BaziCol {
+  final String keyId;
   final String header;
   final String? subHeader;
   final String mainStar;
@@ -657,8 +699,10 @@ class _BaziCol {
   final List<Map<String, String>> hidden;
   final bool isDayMaster;
   final bool isDynamic;
+  final bool isEmpty;
 
   const _BaziCol({
+    required this.keyId,
     required this.header,
     this.subHeader,
     required this.mainStar,
@@ -667,5 +711,143 @@ class _BaziCol {
     required this.hidden,
     this.isDayMaster = false,
     this.isDynamic = false,
+    this.isEmpty = false,
   });
+}
+
+/// 在 6 柱八字表上绘制像素级对齐的虚线圈 + 平滑贝塞尔虚线弧 + 中心关系徽标（冲/合/刑/会/害）.
+class _BaziRelationArcPainter extends CustomPainter {
+  final List<BaziRelationOverlay> overlays;
+  final double labelColW;
+  final double ganCenterY;
+  final double zhiCenterY;
+  final Color strokeColor;
+  final Color badgeBg;
+  final Color badgeFg;
+  final Color borderColor;
+
+  _BaziRelationArcPainter({
+    required this.overlays,
+    required this.labelColW,
+    required this.ganCenterY,
+    required this.zhiCenterY,
+    required this.strokeColor,
+    required this.badgeBg,
+    required this.badgeFg,
+    required this.borderColor,
+  });
+
+  static const Map<String, int> _colIndex = {
+    'liunian': 0,
+    'dayun': 1,
+    'year': 2,
+    'month': 3,
+    'day': 4,
+    'hour': 5,
+  };
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final tableW = size.width - labelColW;
+    if (tableW <= 40) return;
+    final colW = tableW / 6;
+
+    final dashPaint = Paint()
+      ..color = strokeColor
+      ..strokeWidth = 1.25
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    const circleR = 13.5;
+
+    for (var i = 0; i < overlays.length; i++) {
+      final ov = overlays[i];
+      final idxA = _colIndex[ov.colA];
+      final idxB = _colIndex[ov.colB];
+      if (idxA == null || idxB == null || idxA == idxB) continue;
+
+      final cy = ov.row == 'gan' ? ganCenterY : zhiCenterY;
+      final xa = labelColW + (idxA + 0.5) * colW;
+      final xb = labelColW + (idxB + 0.5) * colW;
+      final leftX = math.min(xa, xb);
+      final rightX = math.max(xa, xb);
+
+      // 虚线圆圈
+      _drawDashedCircle(canvas, Offset(leftX, cy), circleR, dashPaint);
+      _drawDashedCircle(canvas, Offset(rightX, cy), circleR, dashPaint);
+
+      // 贝塞尔虚线弧连接两圆底部（若是天干行则略微向上弧以免遮住地支）
+      final isGan = ov.row == 'gan';
+      final sign = isGan ? -1.0 : 1.0;
+      final span = rightX - leftX;
+      final arcDepth = (22.0 + span * 0.08 + i * 10.0).clamp(22.0, 44.0);
+      final start = Offset(leftX, cy + sign * circleR);
+      final end = Offset(rightX, cy + sign * circleR);
+      final ctrl = Offset((leftX + rightX) / 2, cy + sign * (circleR + arcDepth));
+
+      final path = Path()
+        ..moveTo(start.dx, start.dy)
+        ..quadraticBezierTo(ctrl.dx, ctrl.dy, end.dx, end.dy);
+      _drawDashedPath(canvas, path, dashPaint);
+
+      // 中点徽标 (t = 0.5)
+      final mid = Offset(
+        0.25 * start.dx + 0.5 * ctrl.dx + 0.25 * end.dx,
+        0.25 * start.dy + 0.5 * ctrl.dy + 0.25 * end.dy,
+      );
+      const badgeR = 9.5;
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: mid, width: badgeR * 2, height: badgeR * 2),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(rrect, Paint()..color = badgeBg);
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.9,
+      );
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: ov.label,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: badgeFg,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(mid.dx - tp.width / 2, mid.dy - tp.height / 2));
+    }
+  }
+
+  void _drawDashedCircle(Canvas canvas, Offset center, double r, Paint paint) {
+    final path = Path()
+      ..addOval(Rect.fromCircle(center: center, radius: r));
+    _drawDashedPath(canvas, path, paint, dash: 3.4, gap: 2.8);
+  }
+
+  void _drawDashedPath(
+    Canvas canvas,
+    Path path,
+    Paint paint, {
+    double dash = 4.0,
+    double gap = 3.0,
+  }) {
+    for (final metric in path.computeMetrics()) {
+      double d = 0;
+      while (d < metric.length) {
+        final next = math.min(d + dash, metric.length);
+        canvas.drawPath(metric.extractPath(d, next), paint);
+        d += dash + gap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BaziRelationArcPainter old) =>
+      old.overlays != overlays || old.strokeColor != strokeColor;
 }

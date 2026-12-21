@@ -1,17 +1,15 @@
-// 模式 1: 真·自主 Function Calling 多轮 ReAct 推演编排器 (纯 Dart, 零 Flutter 依赖).
+// 模式 1: 真·多波次隔离 Multi-Sub-Agent 编排器 (纯 Dart, 零 Flutter 依赖).
 //
 // 核心运行态:
-//   1) App 端实时对话 (`runStream`, 支持首轮原局、多轮流年追问与实时奇门决策):
-//      - 不再由客户端用正则写死固定步骤；而是把 16 项确定性原子工具 Schema (`tools`)
-//        直接交给大模型做真正的 OpenAI Function Calling 多轮 ReAct 循环（最多 8 轮）。
-//      - 每轮由模型自主思考并决定调用哪些工具（支持单轮并发调用多个工具，或在看到工具返回
-//        发现冲突/超界后继续追调下一个工具），本地 Dart 规则引擎 <2ms 确定性执行并返回
-//        `role: "tool"` JSON 给模型继续推演。
-//      - 每次真实工具调用都会即时驱动实时命盘联动（如模型调用 `bazi_query_liunian(2027)`
-//        立刻展开 2027 丁未/己亥六列；调用 `qimen_cast_live_chart` 立刻切出实时奇门九宫）。
-//      - 当模型认为证据充分不再调用工具时，直接流式输出最终结构化报告。
-//   2) 评测选择题跑分 (`runComplete`, `benchmarkMode == true`):
-//      八字专职 Sub-Agent + 紫微北派钦天专职 Sub-Agent + 跨派 Arbiter 终审裁决。
+//   1) App 端实时对话 (`runStream`):
+//      - `low`: 单 Agent 自主 Function Calling 循环 (最多 4 轮) + 盘面步进快照。
+//      - `medium` / `high` (Pro 默认): 真正的三波次上下文隔离 Multi-Sub-Agent:
+//        · Wave 1 (Sub-Agent A): 仅见本流派工具 (`bazi_*`+合盘 或 `qimen_*`)，独立查盘并产出 Reasoning 卡片
+//        · Wave 2 (Sub-Agent B): 仅见 `ziwei_*` 工具（或 high 奇门下补查 `bazi_*` 底色），独立查盘并产出 Reasoning 卡片
+//        · Wave 3 (Arbiter/Merge): 跨派一致/分歧矩阵裁决，流式输出「主判断 / 备选判断 / 行动方向」+ 推荐追问
+//      - 每次真实工具调用都会即时驱动并记录一帧 `ChartStepSnapshot`（含八字刑冲合会弧线、紫微大限/流年叠宫与高亮宫位、奇门实时盘），
+//        绑定 `TianfuToolCallRecord.chartStepIndex`，支持点击左栏工具条或拖动右侧 `Step X/N` 滑块逐步回放！
+//   2) 评测选择题跑分 (`runComplete`, `benchmarkMode == true`): 保持不变。
 
 import 'dart:async';
 import 'dart:convert';
@@ -44,7 +42,7 @@ class TianfuHarnessOrchestrator {
   static const int maxSubAgentRounds = 2;
   static const int maxToolCallsPerSubAgent = 3;
 
-  /// App 端实时流式入口: 真正的 OpenAI Function Calling ReAct 自主工具调用循环。
+  /// App 端实时流式入口: 支持 `low` 单 Agent 与 `medium/high` 三波次隔离 Multi-Sub-Agent.
   static Stream<TianfuStreamEvent> runStream({
     required LLMConnectionOptions config,
     required DivinationResult result,
@@ -53,11 +51,22 @@ class TianfuHarnessOrchestrator {
     bool benchmarkMode = false,
     List<Map<String, String>> priorConversation = const [],
     DateTime? referenceDateTime,
+    String reasoningDepth = 'medium',
+    TianfuScenario? scenario,
+    PartnerSpec? partner,
+    String? memoryContext,
+    bool proactiveQuestions = true,
+    String? qimenLocationCity,
     http.Client? httpClient,
   }) async* {
     final sw = Stopwatch()..start();
     final refDt = referenceDateTime ?? DateTime.now();
-    yield TianfuStreamEvent.status('① 正在连接推演引擎并挂载本地确定性工具…');
+    final normDepth = reasoningDepth.trim().toLowerCase();
+    final useIsolatedWaves = normDepth != 'low' &&
+        (customSystemPromptOverride == null ||
+            customSystemPromptOverride.trim().isEmpty);
+
+    yield TianfuStreamEvent.status('正在初始化命盘与本地确定性工具…');
 
     final charts = TianfuDistilledBuilder.extractCharts(result);
     final ex = result.extras;
@@ -73,10 +82,9 @@ class TianfuHarnessOrchestrator {
       qimenExtras: charts.qimen,
       gender: gender,
       referenceTime: refDt,
+      partner: partner,
     );
-    final agentTools = registry.toolsForAutonomousAgent();
 
-    // 仅作轻量边界检查与元数据初始化，不替代模型决策工具链
     final pack = RulePruner.buildPrunedFeaturePack(
       question: question,
       baziExtras: charts.bazi,
@@ -88,39 +96,527 @@ class TianfuHarnessOrchestrator {
     );
 
     final stages = <TianfuThinkingStage>[];
+    final chartSteps = <ChartStepSnapshot>[];
     final calledYears = <int>{};
     int? activeLiveYear;
     Map<String, dynamic>? activeLiveQiMen;
     Map<String, dynamic>? activeQiMenDecision;
+    var activeBaziHighlights = const <BaziRelationOverlay>[];
+    String? activeZiWeiQueriedRole;
     var preferredTab = charts.bazi != null || charts.qimen != null
         ? 'bazi_qimen'
         : 'ziwei';
 
-    TianfuLiveChartState currentLiveChartState() =>
-        TianfuDistilledBuilder.buildLiveChartState(
-          baziExtras: charts.bazi,
-          ziweiExtras: charts.ziwei,
-          liveQiMenChart: activeLiveQiMen,
-          qimenDecision: activeQiMenDecision,
-          activeYear: activeLiveYear,
-          preferredTab: preferredTab,
-        );
+    TianfuLiveChartState buildSnapshotState({
+      int? yearOverride,
+      bool clearYear = false,
+      List<BaziRelationOverlay>? baziHighlightsOverride,
+      String? ziweiRoleOverride,
+      String? preferredTabOverride,
+      String? badgeOverride,
+    }) {
+      final y = clearYear ? null : (yearOverride ?? activeLiveYear);
+      return TianfuDistilledBuilder.buildLiveChartState(
+        baziExtras: charts.bazi,
+        ziweiExtras: charts.ziwei,
+        liveQiMenChart: activeLiveQiMen,
+        qimenDecision: activeQiMenDecision,
+        activeYear: y,
+        baziHighlights: baziHighlightsOverride ?? activeBaziHighlights,
+        activeZiWeiQueriedRole: ziweiRoleOverride ?? activeZiWeiQueriedRole,
+        preferredTab: preferredTabOverride ?? preferredTab,
+        badgeLabel: badgeOverride,
+      );
+    }
+
+    int recordStep({
+      required String categoryTag,
+      required String title,
+      required String toolName,
+      required TianfuLiveChartState state,
+    }) {
+      final idx = chartSteps.length + 1;
+      chartSteps.add(ChartStepSnapshot(
+        stepIndex: idx,
+        categoryTag: categoryTag,
+        title: title,
+        toolName: toolName,
+        liveState: state,
+      ));
+      return idx;
+    }
+
+    // Step 1: 命盘初始化完成（基线原局快照）
+    final initialState = buildSnapshotState(
+      clearYear: true,
+      baziHighlightsOverride: const [],
+      preferredTabOverride:
+          charts.ziwei != null ? 'ziwei' : 'bazi_qimen',
+      badgeOverride: '原局',
+    );
+    recordStep(
+      categoryTag: charts.ziwei != null ? 'Ziwei' : 'BaZi Qimen',
+      title: '命盘初始化完成',
+      toolName: 'init',
+      state: initialState,
+    );
+
+    List<String> followUps = const [];
 
     TianfuHarnessTrace snapshotTrace() => _buildAgentTrace(
           pack: pack,
           stages: List<TianfuThinkingStage>.from(stages),
+          chartSteps: List<ChartStepSnapshot>.from(chartSteps),
+          followUpSuggestions: followUps,
           calledYears: calledYears.toList()..sort(),
           charts: charts,
           hasLiveQiMen: activeLiveQiMen != null,
           timeKnown: timeKnown,
           genderKnown: genderKnown,
           elapsedMs: sw.elapsedMilliseconds,
-          liveChartState: currentLiveChartState(),
+          liveChartState: chartSteps.isNotEmpty
+              ? chartSteps.last.liveState
+              : initialState,
         );
 
     // 推送初始盘面基线
     yield TianfuStreamEvent.trace(snapshotTrace());
 
+    TianfuToolCallRecord executeAndRecordTool({
+      required String scope,
+      required String toolName,
+      required Map<String, dynamic> args,
+      required void Function(Map<String, dynamic> out) onOut,
+    }) {
+      final (badge, title) =
+          TianfuToolRegistry.describeToolCall(toolName, args);
+      final tSw = Stopwatch()..start();
+      final out = registry.execute(toolName, args);
+      tSw.stop();
+      onOut(out);
+
+      final argYear = _extractYearFromArgs(args);
+      if (argYear != null) {
+        calledYears.add(argYear);
+        activeLiveYear = argYear;
+      }
+
+      String categoryTag = 'BaZi Qimen';
+      TianfuLiveChartState stepState;
+
+      if (toolName == 'qimen_cast_live_chart' &&
+          registry.castLiveQiMenChart != null) {
+        activeLiveQiMen = registry.castLiveQiMenChart;
+        preferredTab = 'bazi_qimen';
+        activeBaziHighlights = const [];
+        categoryTag = 'BaZi Qimen';
+        stepState = buildSnapshotState(
+          baziHighlightsOverride: const [],
+          preferredTabOverride: 'bazi_qimen',
+        );
+      } else if (toolName.startsWith('qimen_')) {
+        if (toolName == 'qimen_decision_palaces' && !out.containsKey('error')) {
+          activeQiMenDecision = out;
+        }
+        preferredTab = 'bazi_qimen';
+        categoryTag = 'BaZi Qimen';
+        stepState = buildSnapshotState(
+          baziHighlightsOverride: const [],
+          preferredTabOverride: 'bazi_qimen',
+        );
+      } else if (toolName.startsWith('ziwei_')) {
+        final role = (args['palace_role']?.toString() ??
+                args['from_palace']?.toString() ??
+                '')
+            .trim();
+        activeZiWeiQueriedRole = role.isNotEmpty ? role : '命宫';
+        preferredTab = 'ziwei';
+        categoryTag = 'Ziwei';
+        String? targetZhi;
+        final fwd = out['forwardLiuNianPalace'];
+        if (fwd is Map && fwd['zhi'] is String) {
+          targetZhi = fwd['zhi'] as String;
+        } else if (out['fromPalace'] is Map &&
+            (out['fromPalace'] as Map)['zhi'] is String) {
+          targetZhi = (out['fromPalace'] as Map)['zhi'] as String;
+        }
+        stepState = TianfuDistilledBuilder.buildLiveChartState(
+          baziExtras: charts.bazi,
+          ziweiExtras: charts.ziwei,
+          liveQiMenChart: activeLiveQiMen,
+          qimenDecision: activeQiMenDecision,
+          activeYear: argYear ?? activeLiveYear,
+          highlightZiWeiPalaceZhi: targetZhi,
+          activeZiWeiQueriedRole: activeZiWeiQueriedRole,
+          preferredTab: 'ziwei',
+        );
+      } else {
+        // 八字工具：按当前工具动态计算干支刑冲合会虚线弧
+        final isNatalTool = toolName == 'bazi_analyze_flow' ||
+            toolName == 'bazi_list_natal_pairs' ||
+            toolName == 'bazi_pair_effect' ||
+            toolName == 'bazi_check_pattern_bingyao' ||
+            toolName == 'bazi_strength_uncertainty';
+        final tempState = TianfuDistilledBuilder.buildLiveChartState(
+          baziExtras: charts.bazi,
+          ziweiExtras: charts.ziwei,
+          liveQiMenChart: activeLiveQiMen,
+          qimenDecision: activeQiMenDecision,
+          activeYear: isNatalTool ? null : (argYear ?? activeLiveYear),
+          preferredTab: 'bazi_qimen',
+        );
+        final overlays = TianfuToolRegistry.extractBaziRelationOverlays(
+          toolName: toolName,
+          args: args,
+          baziExtras: charts.bazi,
+          daYunGz: tempState.activeDaYunGz,
+          liuNianGz: tempState.activeLiuNianGz,
+        );
+        activeBaziHighlights = overlays;
+        preferredTab = 'bazi_qimen';
+        categoryTag = isNatalTool ? 'BaZi' : 'BaZi Qimen';
+        stepState = buildSnapshotState(
+          yearOverride: isNatalTool ? null : (argYear ?? activeLiveYear),
+          clearYear: isNatalTool,
+          baziHighlightsOverride: overlays,
+          preferredTabOverride: 'bazi_qimen',
+        );
+      }
+
+      final stepIdx = recordStep(
+        categoryTag: categoryTag,
+        title: title,
+        toolName: toolName,
+        state: stepState,
+      );
+
+      return TianfuToolCallRecord(
+        agentId: scope,
+        toolName: toolName,
+        arguments: args,
+        resultSummary: _summarizeToolOutput(out),
+        durationMs: tSw.elapsedMilliseconds,
+        categoryBadge: badge,
+        displayTitle: title,
+        chartStepIndex: stepIdx,
+      );
+    }
+
+    // ==================== 模式 A: 三波次隔离 Multi-Sub-Agent (Pro · Medium/High) ====================
+    if (useIsolatedWaves) {
+      final isQiMenDecision = scenario == TianfuScenario.recentDecisions ||
+          pack.intent.isRealtimeQiMenDecision;
+      final maxWaveRounds = normDepth == 'high' ? 4 : 3;
+
+      final wavePlan = <(String scope, String title, int rounds)>[];
+      if (isQiMenDecision) {
+        wavePlan.add(('qimen', '奇门遁甲专职查盘与应期扫描', maxWaveRounds));
+        if (normDepth == 'high' && charts.bazi != null) {
+          wavePlan.add(('bazi', '八字流年背景核验', 2));
+        }
+      } else {
+        if (charts.bazi != null) {
+          wavePlan.add(('bazi', '子平八字流通与岁运专职推演', maxWaveRounds));
+        }
+        if (charts.ziwei != null) {
+          wavePlan.add(('ziwei', '紫微钦天四化与叠宫专职推演', maxWaveRounds));
+        }
+        if (wavePlan.isEmpty) {
+          wavePlan.add(('qimen', '奇门遁甲实时起局推演', maxWaveRounds));
+        }
+      }
+
+      final waveSummaries = <String>[];
+      final waveToolEvidences = <String>[];
+      bool fallbackToSingle = false;
+
+      for (var w = 0; w < wavePlan.length; w++) {
+        final (scope, waveTitle, waveRounds) = wavePlan[w];
+        final scopedTools = registry.toolsForIsolatedSubAgent(scope);
+        if (scopedTools.isEmpty) continue;
+
+        yield TianfuStreamEvent.status(
+          '第 ${w + 1}/${wavePlan.length} 波 · $waveTitle…',
+        );
+
+        final stageIdx = stages.length;
+        stages.add(TianfuThinkingStage(
+          stageId: 'wave_${w + 1}_$scope',
+          stageTitle: waveTitle,
+          tools: const [],
+          analysis: '',
+          confidence: 0.80,
+          isRunning: true,
+        ));
+        yield TianfuStreamEvent.trace(snapshotTrace());
+
+        final waveMessages = <Map<String, dynamic>>[
+          {
+            'role': 'system',
+            'content': _buildWaveSystemPrompt(
+              scope: scope,
+              hasPartner: partner != null,
+              hasMemory: (memoryContext ?? '').trim().isNotEmpty,
+            ),
+          },
+          {
+            'role': 'user',
+            'content': _buildWaveUserPrompt(
+              scope: scope,
+              question: question,
+              result: result,
+              charts: charts,
+              referenceTime: refDt,
+              partner: partner,
+              memoryContext: memoryContext,
+              targetYears: pack.intent.targetYears,
+              qimenLocationCity: qimenLocationCity,
+            ),
+          },
+        ];
+
+        final collectedTools = <TianfuToolCallRecord>[];
+        final waveAnalysisBuf = StringBuffer();
+
+        for (var r = 0; r < waveRounds; r++) {
+          final isWaveLast = r == waveRounds - 1;
+          final rReasonBuf = StringBuffer();
+          final rContentBuf = StringBuffer();
+          LLMTurnResponse? completed;
+          var lastEmit = 0;
+
+          try {
+            await for (final ev in LLMProtocol.streamChatTurn(
+              config,
+              waveMessages,
+              maxTokensOverride: 4096,
+              temperatureOverride: 0.30,
+              reasoningEffortOverride: normDepth == 'high'
+                  ? ReasoningEffort.high
+                  : ReasoningEffort.low,
+              tools: isWaveLast ? null : scopedTools,
+              toolChoice: isWaveLast ? null : 'auto',
+              httpClient: httpClient,
+            )) {
+              if (ev.chunk != null) {
+                final c = ev.chunk!;
+                if (c.type == LLMChunkType.content) {
+                  rContentBuf.write(c.text);
+                  if (isWaveLast &&
+                      rContentBuf.length - lastEmit >= 48) {
+                    lastEmit = rContentBuf.length;
+                    stages[stageIdx] = stages[stageIdx].copyWith(
+                      analysis:
+                          '${waveAnalysisBuf.toString()}${rContentBuf.toString()}'
+                              .trim(),
+                      isRunning: true,
+                    );
+                    yield TianfuStreamEvent.trace(snapshotTrace());
+                  }
+                } else {
+                  rReasonBuf.write(c.text);
+                }
+              } else if (ev.completedTurn != null) {
+                completed = ev.completedTurn;
+              }
+            }
+          } on LLMException catch (e) {
+            final msgLower = e.message.toLowerCase();
+            if (w == 0 &&
+                r == 0 &&
+                e.statusCode == 400 &&
+                (msgLower.contains('tool') || msgLower.contains('function'))) {
+              fallbackToSingle = true;
+              stages.removeAt(stageIdx);
+              break;
+            }
+            stages[stageIdx] = stages[stageIdx].copyWith(
+              analysis: '本波次执行异常：${e.message}',
+              confidence: 0.45,
+              isRunning: false,
+            );
+            yield TianfuStreamEvent.trace(snapshotTrace());
+            break;
+          }
+
+          final turn = completed ??
+              LLMTurnResponse(
+                content: rContentBuf.toString(),
+                reasoning: rReasonBuf.toString(),
+              );
+
+          if (turn.hasToolCalls && !isWaveLast) {
+            final capped = turn.toolCalls.take(maxToolCallsPerRound).toList();
+            final toolMsgs = <Map<String, dynamic>>[];
+            for (final call in capped) {
+              final args = call.parsedArguments;
+              Map<String, dynamic> toolOut = const {};
+              final rec = executeAndRecordTool(
+                scope: scope,
+                toolName: call.name,
+                args: args,
+                onOut: (o) => toolOut = o,
+              );
+              collectedTools.add(rec);
+              waveToolEvidences.add(
+                _formatToolEvidenceForMerge(
+                  rec.categoryBadge,
+                  rec.displayTitle,
+                  toolName: call.name,
+                  out: toolOut,
+                ),
+              );
+              toolMsgs.add({
+                'role': 'tool',
+                'tool_call_id': call.id,
+                'content': jsonEncode(toolOut),
+              });
+            }
+            stages[stageIdx] = stages[stageIdx].copyWith(
+              tools: List<TianfuToolCallRecord>.from(collectedTools),
+              isRunning: true,
+            );
+            yield TianfuStreamEvent.trace(snapshotTrace());
+
+            waveMessages.add(LLMTurnResponse(
+              content: turn.content,
+              reasoning: turn.reasoning,
+              toolCalls: capped,
+              finishReason: turn.finishReason,
+            ).toAssistantMessage());
+            waveMessages.addAll(toolMsgs);
+            continue;
+          }
+
+          final finalText = turn.content.trim().isNotEmpty
+              ? turn.content.trim()
+              : turn.reasoning.trim();
+          if (finalText.isNotEmpty) waveAnalysisBuf.writeln(finalText);
+          break;
+        }
+
+        if (fallbackToSingle) break;
+
+        final body = waveAnalysisBuf.toString().trim();
+        final waveConf = collectedTools.length >= 3
+            ? 0.84
+            : (collectedTools.isNotEmpty ? 0.76 : 0.62);
+        stages[stageIdx] = stages[stageIdx].copyWith(
+          tools: collectedTools,
+          analysis: body,
+          confidence: waveConf,
+          isRunning: false,
+        );
+        yield TianfuStreamEvent.trace(snapshotTrace());
+
+        if (body.isNotEmpty) {
+          waveSummaries.add(
+            '【$waveTitle】（工具核查 ${collectedTools.length} 次 · 置信度 ${(waveConf * 100).round()}%）\n$body',
+          );
+        }
+      }
+
+      if (!fallbackToSingle) {
+        // Wave 3: 跨流派合参裁决与流式报告交付
+        yield TianfuStreamEvent.status('正在执行跨流派合参裁决并生成分析报告…');
+
+        final mergeMessages = <Map<String, dynamic>>[
+          {
+            'role': 'system',
+            'content': _buildMergeArbiterSystemPrompt(
+              proactiveQuestions: proactiveQuestions,
+              hasPartner: partner != null,
+              hasPriorConversation: priorConversation.isNotEmpty,
+            ),
+          },
+        ];
+
+        final recentPrior = priorConversation.length > 8
+            ? priorConversation.sublist(priorConversation.length - 8)
+            : priorConversation;
+        for (final m in recentPrior) {
+          final role = m['role'] ?? '';
+          final content = (m['content'] ?? '').trim();
+          if ((role == 'user' || role == 'assistant') && content.isNotEmpty) {
+            mergeMessages.add({'role': role, 'content': content});
+          }
+        }
+
+        mergeMessages.add({
+          'role': 'user',
+          'content': _buildMergeUserPrompt(
+            question: question,
+            waveSummaries: waveSummaries,
+            toolEvidenceLines: waveToolEvidences,
+            partner: partner,
+            memoryContext: memoryContext,
+            boundaryWarning: pack.boundaryWarning,
+            referenceTime: refDt,
+          ),
+        });
+
+        final filter = _FollowUpMarkerFilter();
+        final finalReasoningBuf = StringBuffer();
+        final maxTokens = config.maxTokens < 8192 ? 8192 : config.maxTokens;
+
+        await for (final ev in LLMProtocol.streamChatTurn(
+          config,
+          mergeMessages,
+          maxTokensOverride: maxTokens,
+          temperatureOverride: 0.35,
+          reasoningEffortOverride: normDepth == 'high'
+              ? ReasoningEffort.high
+              : ReasoningEffort.auto,
+          httpClient: httpClient,
+        )) {
+          if (ev.chunk != null) {
+            final c = ev.chunk!;
+            if (c.type == LLMChunkType.reasoning) {
+              finalReasoningBuf.write(c.text);
+              yield TianfuStreamEvent.chunk(c);
+            } else {
+              final emitText = filter.add(c.text);
+              if (emitText.isNotEmpty) {
+                yield TianfuStreamEvent.chunk(
+                  LLMChunk(LLMChunkType.content, emitText),
+                );
+              }
+            }
+          }
+        }
+
+        final tailText = filter.flush();
+        if (tailText.isNotEmpty) {
+          yield TianfuStreamEvent.chunk(
+            LLMChunk(LLMChunkType.content, tailText),
+          );
+        }
+
+        followUps = filter.extractedFollowUps.isNotEmpty
+            ? filter.extractedFollowUps
+            : _defaultFollowUps(
+                scenario: scenario,
+                isQiMen: isQiMenDecision,
+                hasPartner: partner != null,
+                targetYears: pack.intent.targetYears,
+              );
+
+        // 记录最终分析报告帧
+        recordStep(
+          categoryTag: 'Report',
+          title: '分析报告已生成',
+          toolName: 'report_ready',
+          state: buildSnapshotState(preferredTabOverride: 'report'),
+        );
+
+        sw.stop();
+        yield TianfuStreamEvent.trace(snapshotTrace());
+        return;
+      }
+    }
+
+    // ==================== 模式 B: 单 Agent 自主 Function Calling (Low 或 Fallback) ====================
+    final agentTools = registry.toolsForAutonomousAgent();
     final sysPrompt = (customSystemPromptOverride != null &&
             customSystemPromptOverride.trim().isNotEmpty)
         ? customSystemPromptOverride
@@ -128,13 +624,12 @@ class TianfuHarnessOrchestrator {
             hasBazi: charts.bazi != null,
             hasZiWei: charts.ziwei != null,
             hasPriorConversation: priorConversation.isNotEmpty,
+            proactiveQuestions: proactiveQuestions,
           );
 
     final messages = <Map<String, dynamic>>[
       {'role': 'system', 'content': sysPrompt},
     ];
-
-    // 保留真实多轮历史对话（不含旧轮内部思考链，符合 DeepSeek / OpenAI 官方协议）
     final recentPrior = priorConversation.length > 10
         ? priorConversation.sublist(priorConversation.length - 10)
         : priorConversation;
@@ -145,7 +640,6 @@ class TianfuHarnessOrchestrator {
         messages.add({'role': role, 'content': content});
       }
     }
-
     messages.add({
       'role': 'user',
       'content': _buildAutonomousUserAnchor(
@@ -155,20 +649,22 @@ class TianfuHarnessOrchestrator {
         referenceTime: refDt,
         boundaryWarning: pack.boundaryWarning,
         hasPriorConversation: recentPrior.isNotEmpty,
+        partner: partner,
+        memoryContext: memoryContext,
       ),
     });
 
     final maxTokens = config.maxTokens < 8192 ? 8192 : config.maxTokens;
-    final turnEffort = config.reasoningEffort;
+    final roundsLimit = normDepth == 'low' ? 4 : maxAgentRounds;
 
-    for (var round = 0; round < maxAgentRounds; round++) {
-      final isForceFinal = round == maxAgentRounds - 1;
+    for (var round = 0; round < roundsLimit; round++) {
+      final isForceFinal = round == roundsLimit - 1;
       yield TianfuStreamEvent.status(
         round == 0
-            ? '① Agent 正在审题并自主规划调用工具…'
+            ? '正在审题并自主规划调用工具…'
             : (isForceFinal
-                ? '③ 工具核查完成，正在综合输出最终报告…'
-                : '② 第 ${round + 1} 轮 · Agent 结合工具结果继续思考与查证…'),
+                ? '工具核查完成，正在输出最终报告…'
+                : '第 ${round + 1} 轮 · 结合工具结果继续推演…'),
       );
 
       final stageIndex = stages.length;
@@ -177,13 +673,14 @@ class TianfuHarnessOrchestrator {
         stageTitle: '第 ${round + 1} 轮自主推演',
         tools: const [],
         analysis: '',
-        confidence: 0.82,
+        confidence: 0.80,
         isRunning: true,
       ));
       yield TianfuStreamEvent.trace(snapshotTrace());
 
       final roundReasoningBuf = StringBuffer();
       final roundContentBuf = StringBuffer();
+      final filter = _FollowUpMarkerFilter();
       LLMTurnResponse? completedTurn;
       var lastEmitLen = 0;
 
@@ -193,7 +690,9 @@ class TianfuHarnessOrchestrator {
           messages,
           maxTokensOverride: maxTokens,
           temperatureOverride: 0.35,
-          reasoningEffortOverride: turnEffort,
+          reasoningEffortOverride: normDepth == 'low'
+              ? ReasoningEffort.low
+              : config.reasoningEffort,
           tools: isForceFinal ? null : agentTools,
           toolChoice: isForceFinal ? null : 'auto',
           httpClient: httpClient,
@@ -202,7 +701,6 @@ class TianfuHarnessOrchestrator {
             final c = ev.chunk!;
             if (c.type == LLMChunkType.reasoning) {
               roundReasoningBuf.write(c.text);
-              // 节流刷新思考过程到 UI（每 48 字符或换行刷新，兼顾流畅与 60fps）
               if (roundReasoningBuf.length - lastEmitLen >= 48 ||
                   c.text.contains('\n')) {
                 lastEmitLen = roundReasoningBuf.length;
@@ -214,14 +712,18 @@ class TianfuHarnessOrchestrator {
               }
             } else if (c.type == LLMChunkType.content) {
               roundContentBuf.write(c.text);
-              yield TianfuStreamEvent.chunk(c);
+              final emitText = filter.add(c.text);
+              if (emitText.isNotEmpty) {
+                yield TianfuStreamEvent.chunk(
+                  LLMChunk(LLMChunkType.content, emitText),
+                );
+              }
             }
           } else if (ev.completedTurn != null) {
             completedTurn = ev.completedTurn;
           }
         }
       } on LLMException catch (e) {
-        // 仅当第 0 轮且模型服务端明确拒绝 `tools`（如某些不支持 Function Calling 的本地模型 HTTP 400）时降级
         final msgLower = e.message.toLowerCase();
         final toolsUnsupported = round == 0 &&
             e.statusCode == 400 &&
@@ -238,6 +740,9 @@ class TianfuHarnessOrchestrator {
             result: result,
             question: question,
             customSystemPromptOverride: customSystemPromptOverride,
+            memoryContext: memoryContext,
+            partner: partner,
+            scenario: scenario,
           );
           await for (final chunk in LLMProtocol.streamChat(
             config,
@@ -247,10 +752,16 @@ class TianfuHarnessOrchestrator {
             ],
             maxTokensOverride: maxTokens,
             temperatureOverride: 0.35,
-            reasoningEffortOverride: turnEffort,
+            reasoningEffortOverride: config.reasoningEffort,
           )) {
             yield TianfuStreamEvent.chunk(chunk);
           }
+          followUps = _defaultFollowUps(
+            scenario: scenario,
+            isQiMen: pack.intent.isRealtimeQiMenDecision,
+            hasPartner: partner != null,
+            targetYears: pack.intent.targetYears,
+          );
           sw.stop();
           yield TianfuStreamEvent.trace(snapshotTrace());
           return;
@@ -264,9 +775,7 @@ class TianfuHarnessOrchestrator {
             reasoning: roundReasoningBuf.toString(),
           );
 
-      // ====== 分支 A：模型自主发起了 1 个或多个真实 tool_calls ======
       if (turnResp.hasToolCalls && !isForceFinal) {
-        // 若本轮模型在调用工具前顺带输出了简短过渡 prose，折叠进本轮思考记录并清空正文草稿气泡
         final preToolNotes = <String>[
           if (turnResp.reasoning.trim().isNotEmpty) turnResp.reasoning.trim(),
           if (turnResp.content.trim().isNotEmpty) turnResp.content.trim(),
@@ -276,7 +785,8 @@ class TianfuHarnessOrchestrator {
           yield TianfuStreamEvent.resetDraft();
         }
 
-        final cappedCalls = turnResp.toolCalls.take(maxToolCallsPerRound).toList();
+        final cappedCalls =
+            turnResp.toolCalls.take(maxToolCallsPerRound).toList();
         final roundToolRecords = <TianfuToolCallRecord>[];
         final toolResultMessages = <Map<String, dynamic>>[];
 
@@ -284,42 +794,16 @@ class TianfuHarnessOrchestrator {
           final args = call.parsedArguments;
           final (badge, title) =
               TianfuToolRegistry.describeToolCall(call.name, args);
-          yield TianfuStreamEvent.status('② 执行工具 · 【$badge】$title…');
+          yield TianfuStreamEvent.status('执行工具 ·【$badge】$title…');
 
-          final tSw = Stopwatch()..start();
-          final out = registry.execute(call.name, args);
-          tSw.stop();
-
-          // 依据真实调用的工具和参数实时驱动命盘联动刷新！
-          final argYear = _extractYearFromArgs(args);
-          if (argYear != null) {
-            calledYears.add(argYear);
-            activeLiveYear = argYear;
-          }
-          if (call.name == 'qimen_cast_live_chart' &&
-              registry.castLiveQiMenChart != null) {
-            activeLiveQiMen = registry.castLiveQiMenChart;
-            preferredTab = 'bazi_qimen';
-          } else if (call.name == 'qimen_decision_palaces' &&
-              !out.containsKey('error')) {
-            activeQiMenDecision = out;
-            preferredTab = 'bazi_qimen';
-          } else if (call.name.startsWith('ziwei_')) {
-            preferredTab = activeLiveQiMen != null ? 'bazi_qimen' : 'ziwei';
-          } else if (call.name.startsWith('bazi_')) {
-            preferredTab = 'bazi_qimen';
-          }
-
-          roundToolRecords.add(TianfuToolCallRecord(
-            agentId: _scopeOfTool(call.name),
+          Map<String, dynamic> out = const {};
+          final rec = executeAndRecordTool(
+            scope: _scopeOfTool(call.name),
             toolName: call.name,
-            arguments: args,
-            resultSummary: _summarizeToolOutput(out),
-            durationMs: tSw.elapsedMilliseconds,
-            categoryBadge: badge,
-            displayTitle: title,
-          ));
-
+            args: args,
+            onOut: (o) => out = o,
+          );
+          roundToolRecords.add(rec);
           toolResultMessages.add({
             'role': 'tool',
             'tool_call_id': call.id,
@@ -332,10 +816,8 @@ class TianfuHarnessOrchestrator {
           analysis: preToolNotes,
           isRunning: false,
         );
-        // 立刻推送本轮工具记录 + 实时变动后的命盘状态
         yield TianfuStreamEvent.trace(snapshotTrace());
 
-        // 严格遵循 OpenAI / DeepSeek 协议追加 assistant(reasoning + tool_calls) 与各条 role: "tool"
         messages.add(LLMTurnResponse(
           content: turnResp.content,
           reasoning: turnResp.reasoning,
@@ -346,7 +828,11 @@ class TianfuHarnessOrchestrator {
         continue;
       }
 
-      // ====== 分支 B：模型不再调用工具，已流式交付最终回答 ======
+      final tail = filter.flush();
+      if (tail.isNotEmpty) {
+        yield TianfuStreamEvent.chunk(LLMChunk(LLMChunkType.content, tail));
+      }
+
       final finalReasoning = turnResp.reasoning.trim();
       if (finalReasoning.isNotEmpty) {
         stages[stageIndex] = TianfuThinkingStage(
@@ -354,17 +840,236 @@ class TianfuHarnessOrchestrator {
           stageTitle: '综合收束与报告生成',
           tools: const [],
           analysis: finalReasoning,
-          confidence: 0.85,
+          confidence: 0.84,
           isRunning: false,
         );
       } else {
         stages.removeAt(stageIndex);
       }
+
+      followUps = filter.extractedFollowUps.isNotEmpty
+          ? filter.extractedFollowUps
+          : _defaultFollowUps(
+              scenario: scenario,
+              isQiMen: activeLiveQiMen != null,
+              hasPartner: partner != null,
+              targetYears: pack.intent.targetYears,
+            );
       break;
     }
 
+    recordStep(
+      categoryTag: 'Report',
+      title: '分析报告已生成',
+      toolName: 'report_ready',
+      state: buildSnapshotState(preferredTabOverride: 'report'),
+    );
+
     sw.stop();
     yield TianfuStreamEvent.trace(snapshotTrace());
+  }
+
+  static String _buildWaveSystemPrompt({
+    required String scope,
+    required bool hasPartner,
+    required bool hasMemory,
+  }) {
+    if (scope == 'bazi') {
+      return '你是子平八字专职分析 Sub-Agent（上下文隔离运行，仅可调用八字工具）。\n'
+          '严禁心算干支、十神、刑冲合会与岁运。请分轮调用工具获取确定性结果：\n'
+          '- 原局问题：调 `bazi_analyze_flow`、`bazi_list_natal_pairs`，随后针对关键组合追调 `bazi_pair_effect` 与 `bazi_check_pattern_bingyao`。\n'
+          '- 流年/未来趋势：再加调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`。\n'
+          '${hasPartner ? '- 已挂载合盘对象：必须调用 `bazi_compatibility_compare` 核查双方干支合克与五行互补。\n' : ''}'
+          '${hasMemory ? '- 请参照用户长期记忆中的前事信息交叉印证。\n' : ''}'
+          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），写清主干机制、过旺边界与一句把握度自评（禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
+    }
+    if (scope == 'ziwei') {
+      return '你是紫微斗数北派钦天专职分析 Sub-Agent（上下文隔离运行，仅可调用紫微工具）。\n'
+          '严禁心算星曜与飞化。请先调用 `ziwei_qintian_overview`，若问题涉及具体年份，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 核查命宫、官禄、财帛、夫妻（必要时加查父母/田宅/疾厄）；若需要追踪执着点，加调 `ziwei_natal_flying_trigger`。\n'
+          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），交代三代双向叠宫、生年忌引动路径与一句把握度自评（禁用 emoji，禁用总报告标题）。';
+    }
+    return '你是时家奇门遁甲专职决策 Sub-Agent（上下文隔离运行，仅可调用奇门工具）。\n'
+        '严禁心算九宫、天数与日期。请严格按两轮节奏完成确定性查盘：\n'
+        '- 第 1 轮：先调用 `qimen_cast_live_chart` 起实时问事局。\n'
+        '- 第 2 轮：务必一次性并发调用 `qimen_inspect_full_chart` 与 `qimen_decision_palaces`；'
+        '凡问题涉及「几天/多久/几次/多少」必须同步并发调用 `qimen_estimate_quantity`；'
+        '凡问题涉及「哪天/何时/什么时候/本周/这周/下周」必须同步并发调用 `qimen_scan_timing_window`。\n'
+        '工具全部调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），'
+        '必须完整保留阴阳遁局数、四柱干支、用神宫与日干宫的星门神干及格局/旺衰、主客生克、定数参考天数以及具体命中日期、星期与日干支/触发原因，并附把握度自评（禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
+  }
+
+  static String _buildWaveUserPrompt({
+    required String scope,
+    required String question,
+    required DivinationResult result,
+    required ({
+      Map<String, dynamic>? bazi,
+      Map<String, dynamic>? ziwei,
+      Map<String, dynamic>? qimen,
+    }) charts,
+    required DateTime referenceTime,
+    PartnerSpec? partner,
+    String? memoryContext,
+    List<int> targetYears = const [],
+    String? qimenLocationCity,
+  }) {
+    const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    final wd = weekdays[(referenceTime.weekday - 1).clamp(0, 6)];
+    String pad2(int n) => n.toString().padLeft(2, '0');
+    final nowStr =
+        '${referenceTime.year}-${pad2(referenceTime.month)}-${pad2(referenceTime.day)} ($wd) '
+        '${pad2(referenceTime.hour)}:${pad2(referenceTime.minute)}';
+
+    final buf = StringBuffer();
+    buf.writeln('当前现实时间：$nowStr');
+    if (qimenLocationCity != null && qimenLocationCity.trim().isNotEmpty) {
+      buf.writeln('占问地点：$qimenLocationCity');
+    }
+    if (charts.bazi != null) {
+      final p = (charts.bazi!['pillars'] as Map?)?.cast<String, dynamic>();
+      buf.writeln(
+        '命主生辰：${charts.bazi!['birthdate'] ?? ''} ${charts.bazi!['birthtime'] ?? ''} · '
+        '${charts.bazi!['gender'] ?? ''} · '
+        '${p != null ? '四柱 ${p['year']} ${p['month']} ${p['day']} ${p['hour']}' : ''}',
+      );
+    }
+    if (targetYears.isNotEmpty) {
+      buf.writeln('重点年份：$targetYears');
+    }
+    if (partner != null) {
+      buf.writeln(
+        '合盘对象：${partner.displayLabel}'
+        '${partner.birthDate != null ? ' · 阳历 ${partner.birthDate}' : ''}'
+        '${partner.birthTime != null ? ' ${partner.birthTime}' : ''}'
+        '${partner.birthYearOnly != null && partner.birthDate == null ? ' · ${partner.birthYearOnly}年生' : ''}',
+      );
+    }
+    if (memoryContext != null && memoryContext.trim().isNotEmpty) {
+      buf.writeln('已知命主背景：\n$memoryContext');
+    }
+    buf.writeln('用户问题：${question.trim()}');
+    return buf.toString();
+  }
+
+  static String _buildMergeArbiterSystemPrompt({
+    required bool proactiveQuestions,
+    required bool hasPartner,
+    required bool hasPriorConversation,
+  }) {
+    final buf = StringBuffer();
+    buf.writeln(
+      '你是 divine 跨流派合参裁决引擎，负责汇总各隔离专职 Sub-Agent 的查盘结论，进行一致/分歧矩阵验证后向命主交付最终报告。',
+    );
+    buf.writeln('【合参原则】');
+    buf.writeln('1. 严格采信前序 Sub-Agent 工具核查出的干支、宫位、星曜、日期与星期，绝不篡改或臆造。');
+    buf.writeln('2. 一致/分歧裁决：多派指向一致时提高把握并合并表达；存在分歧或各有侧重时明确写清条件分支，禁止强行折中或“综合偏吉”废话。');
+    buf.writeln('3. 平实、冷静、克制、有洞见的现代中文，绝不使用 emoji，绝不使用江湖宿命铁口。');
+    if (hasPartner) {
+      buf.writeln('4. 本次为双人合盘：明确分析双方互动动力、互补点、摩擦触发条件与相处边界。');
+    }
+    if (hasPriorConversation) {
+      buf.writeln('5. 承接前序对话已确立的判断，聚焦本次新增问题，避免大段复读。');
+    }
+    if (proactiveQuestions) {
+      buf.writeln('6. 若关键现实条件尚未明确（如单双休、婚恋状态、是否有具体计划等），在文末「行动方向」最后补 1~2 句精准反问供命主下次补充。');
+    }
+    buf.writeln();
+    buf.writeln('【输出格式（严格遵守以便客户端结构化解析「分析报告」标签）】');
+    buf.writeln('先用 1~2 句交代分析口径，随后依次写出：');
+    buf.writeln('主判断');
+    buf.writeln('（3~5 条核心判断；每条先写一句直白结论，换行写：');
+    buf.writeln('把握：较高（或 中等偏高 / 中等）。');
+    buf.writeln('盘面依据：……');
+    buf.writeln('现实表现：……');
+    buf.writeln('成立条件：……（流年/决策时补充）');
+    buf.writeln('分辨迹象：……（流年/决策时补充））');
+    buf.writeln();
+    buf.writeln('备选判断');
+    buf.writeln('（2~3 条次要或条件分支判断，格式同上）');
+    buf.writeln();
+    buf.writeln('行动方向');
+    buf.writeln('（务实、分维度或按时间节奏推进的建议）');
+    buf.writeln();
+    buf.writeln('在全文最末尾另起一行附上 2~3 个贴合命主下一步的简短追问，格式严格为：');
+    buf.writeln('<!--FOLLOWUPS:追问1|追问2|追问3-->');
+    return buf.toString();
+  }
+
+  static String _buildMergeUserPrompt({
+    required String question,
+    required List<String> waveSummaries,
+    List<String> toolEvidenceLines = const [],
+    PartnerSpec? partner,
+    String? memoryContext,
+    String? boundaryWarning,
+    required DateTime referenceTime,
+  }) {
+    final buf = StringBuffer();
+    buf.writeln('当前时间：${referenceTime.year}-${referenceTime.month.toString().padLeft(2, '0')}-${referenceTime.day.toString().padLeft(2, '0')}');
+    if (boundaryWarning != null && boundaryWarning.isNotEmpty) {
+      buf.writeln('时辰交界提醒：$boundaryWarning');
+    }
+    if (partner != null) {
+      buf.writeln('合盘对象：${partner.displayLabel}');
+    }
+    if (memoryContext != null && memoryContext.trim().isNotEmpty) {
+      buf.writeln('长期记忆：\n$memoryContext');
+    }
+    if (toolEvidenceLines.isNotEmpty) {
+      buf.writeln();
+      buf.writeln('=== 确定性工具原始核查回执（严禁篡改其中干支/宫位/数字/日期） ===');
+      for (final line in toolEvidenceLines) {
+        buf.writeln(line);
+      }
+    }
+    buf.writeln();
+    buf.writeln('=== 各专职 Sub-Agent 实证分析 ===');
+    if (waveSummaries.isEmpty) {
+      buf.writeln('（本轮暂无前置波次摘要，请结合对话上下文直接作答）');
+    } else {
+      for (final s in waveSummaries) {
+        buf.writeln(s);
+        buf.writeln();
+      }
+    }
+    buf.writeln('=== 用户提问 ===');
+    buf.writeln(question.trim());
+    return buf.toString();
+  }
+
+  static List<String> _defaultFollowUps({
+    TianfuScenario? scenario,
+    required bool isQiMen,
+    required bool hasPartner,
+    List<int> targetYears = const [],
+  }) {
+    if (hasPartner || scenario == TianfuScenario.oneOnOne) {
+      return const [
+        '这段关系接下来半年容易在什么事上起摩擦？',
+        '我应该如何调整沟通方式与边界？',
+        '帮我起一局奇门看看近期这次沟通顺不顺',
+      ];
+    }
+    if (isQiMen || scenario == TianfuScenario.recentDecisions) {
+      return const [
+        '如果推迟到下周再推进，局势会有变化吗？',
+        '这件事里有哪些容易忽略的隐性风险？',
+        '结合我的八字大运，这步棋该快还是该稳？',
+      ];
+    }
+    if (targetYears.isNotEmpty) {
+      final y = targetYears.first;
+      return [
+        '$y年哪几个月节奏最紧、最值得重点留意？',
+        '$y年事业上更适合守成还是主动变动？',
+        '这周想处理一件关键小事，帮我起奇门看看',
+      ];
+    }
+    return const [
+      '2027年整体运势如何？',
+      '未来三年事业和财运哪个窗口更强？',
+      '这周想休假，休几天、哪天开始合适？',
+    ];
   }
 
   static String _scopeOfTool(String name) {
@@ -392,51 +1097,22 @@ class TianfuHarnessOrchestrator {
     required bool hasBazi,
     required bool hasZiWei,
     required bool hasPriorConversation,
+    required bool proactiveQuestions,
   }) {
     final buf = StringBuffer();
     buf.writeln(
-      '你是 divine 自主工具调用命理推演 Agent，精通子平八字（气势流通、藏干暗战、病药调候）、北派钦天紫微斗数（生年四化、离心自化、向心四化与三代双向叠宫）与时家奇门遁甲（拆补转盘实时决策、定数与定应期）。',
+      '你是 divine 自主工具调用命理推演 Agent，精通子平八字、北派钦天紫微斗数与时家奇门遁甲。',
     );
-    buf.writeln();
-    buf.writeln('【核心铁律：禁止心算，一切结论必须由真实工具查证】');
-    buf.writeln(
-      '1. 严禁自行心算任何干支刑冲合会、大运流年、紫微十二宫飞化叠宫、奇门九宫星门神干、定数或应期日期。你必须通过 Function Calling 主动调用系统提供的本地确定性工具获取事实。',
-    );
-    buf.writeln(
-      '2. 你可以分多轮自主规划并调用工具，每轮可并发调用多个相关工具；拿到工具返回后认真检视细节，若发现冲合冲突、应期超界或需要跨流派印证，继续主动追调对应工具，直到证据闭合后再输出最终回答。',
-    );
-    buf.writeln();
-    buf.writeln('【自主调用策略参考】');
+    buf.writeln('1. 严禁心算，一切干支刑冲、大运流年、紫微叠宫、奇门九宫必须通过工具获取。');
     if (hasBazi) {
-      buf.writeln(
-        '- 看原局/性格/格局（如“看看我的八字”）：先调 `bazi_analyze_flow` 与 `bazi_list_natal_pairs`，拿回结果后针对关键干支组合按需追调 `bazi_pair_effect`，再调 `bazi_check_pattern_bingyao`；${hasZiWei ? '如有需要可合参 `ziwei_qintian_overview`。' : ''}',
-      );
-      buf.writeln(
-        '- 问某年运势/流年（如“2027年如何”）：先调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`；${hasZiWei ? '拿到八字流年后，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 分别核查「命宫」「官禄」「财帛」「夫妻」（涉及健康/家庭时加查对应宫位），完成八字与紫微跨派合参。' : ''}',
-      );
+      buf.writeln('- 看原局：调 `bazi_analyze_flow`、`bazi_list_natal_pairs`、`bazi_pair_effect`、`bazi_check_pattern_bingyao`。');
+      buf.writeln('- 问流年：调 `bazi_query_dayun(year)`、`bazi_query_liunian(year)`${hasZiWei ? ' 及 `ziwei_query_year_overlay(year, palace_role)`' : ''}。');
     }
-    buf.writeln(
-      '- 问近期具体行动决策、几天/多久、何时/哪天合适（如“这周想休假，休几天，什么时候休假合适”、出行/谈判/求职/找物/择日）：必须先调用 `qimen_cast_live_chart` 起当前实时奇门盘，再调用 `qimen_inspect_full_chart` 与 `qimen_decision_palaces`（必要时查单宫 `qimen_palace_detail` / `qimen_palace_relation`）；问数量/天数时调用 `qimen_estimate_quantity`；问时间点/哪天时调用 `qimen_scan_timing_window`，若定应期落到目标范围之外须结合逐日逢冲/填实节点审慎收束。',
-    );
+    buf.writeln('- 问近期决策/择日/几天：先调 `qimen_cast_live_chart`，再调 `qimen_inspect_full_chart` / `qimen_decision_palaces` / `qimen_estimate_quantity` / `qimen_scan_timing_window`。');
     if (hasPriorConversation) {
-      buf.writeln(
-        '- 本次为连续对话追问：承接上文已确立的原局/前序判断，只针对新问题增量调用必要工具，不要机械重复已说过的原局基础内容。',
-      );
+      buf.writeln('- 连续追问：承接上文，仅增量查证新问题。');
     }
-    buf.writeln();
-    buf.writeln('【最终交付报告规范（停止调用工具后输出）】');
-    buf.writeln('1. 全程使用平实、冷静、克制、有洞见的现代中文，绝不使用 emoji，绝不使用江湖宿命铁口（如“必发大财”“必离婚”“必有灾”）。');
-    buf.writeln('2. 严格采信工具返回的干支、宫位、星曜、日期与星期，绝不篡改。');
-    buf.writeln('3. 正文按以下纯文本结构交付（便于客户端「分析报告」标签自动解析为结构化卡片）：');
-    buf.writeln('   - 开篇 1 句交代本次分析口径（原局 / 某流年 / 实时奇门决策）；');
-    buf.writeln('   - 独立一行写「主判断」，下列 3~5 条核心判断，每条包含：');
-    buf.writeln('     一句直白清晰的判断结论。');
-    buf.writeln('     把握：较高（或 中等偏高 / 中等）。');
-    buf.writeln('     盘面依据：简明列出来自工具的干支/宫位/四化/门星依据。');
-    buf.writeln('     现实表现：对应到命主日常生活/工作/关系中的具体表现。');
-    buf.writeln('     （涉及流年或具体决策时，补充「成立条件：」「分辨迹象：」）；');
-    buf.writeln('   - 独立一行写「备选判断」，下列 2~3 条次要或条件分支判断（同上格式）；');
-    buf.writeln('   - 独立一行写「行动方向」，给出务实、分维度或按时间节奏推进的建议，并明确说明尚未确定的现实边界。');
+    buf.writeln('输出规范：禁用 emoji，依次写「主判断」「备选判断」「行动方向」${proactiveQuestions ? '，关键条件未明时补 1~2 句反问' : ''}，最末尾附 <!--FOLLOWUPS:追问1|追问2|追问3-->。');
     return buf.toString();
   }
 
@@ -451,6 +1127,8 @@ class TianfuHarnessOrchestrator {
     required DateTime referenceTime,
     required String? boundaryWarning,
     required bool hasPriorConversation,
+    PartnerSpec? partner,
+    String? memoryContext,
   }) {
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final wd = weekdays[(referenceTime.weekday - 1).clamp(0, 6)];
@@ -461,29 +1139,24 @@ class TianfuHarnessOrchestrator {
 
     final buf = StringBuffer();
     buf.writeln('当前现实时间：$nowStr');
-    if (!hasPriorConversation) {
-      final bazi = charts.bazi;
-      final ziwei = charts.ziwei;
-      if (bazi != null) {
-        final pillars = (bazi['pillars'] as Map?)?.cast<String, dynamic>();
-        final fourP = pillars != null
-            ? '${pillars['year']} ${pillars['month']} ${pillars['day']} ${pillars['hour']}'
-            : '';
-        final gender = (bazi['gender'] as String?) ?? '';
-        final bd = (bazi['birthdate'] as String?) ?? '';
-        final bt = (bazi['birthtime'] as String?) ?? '';
-        buf.writeln(
-          '命主档案：${bd.isNotEmpty ? '阳历 $bd' : ''}${bt.isNotEmpty ? ' $bt' : ''}'
-          '${gender.isNotEmpty ? ' · $gender' : ''}'
-          '${fourP.isNotEmpty ? ' · 四柱 $fourP' : ''}'
-          '${ziwei != null ? ' · 紫微${ziwei['bureau'] ?? ''}' : '（未填时辰，无紫微盘）'}',
-        );
-      } else {
-        buf.writeln('命主档案：未录入生辰（可直接使用实时奇门工具起局问事）');
-      }
+    if (!hasPriorConversation && charts.bazi != null) {
+      final bazi = charts.bazi!;
+      final pillars = (bazi['pillars'] as Map?)?.cast<String, dynamic>();
+      final fourP = pillars != null
+          ? '${pillars['year']} ${pillars['month']} ${pillars['day']} ${pillars['hour']}'
+          : '';
+      buf.writeln(
+        '命主档案：阳历 ${bazi['birthdate'] ?? ''} ${bazi['birthtime'] ?? ''} · ${bazi['gender'] ?? ''} · 四柱 $fourP',
+      );
       if (boundaryWarning != null && boundaryWarning.isNotEmpty) {
         buf.writeln('时辰交界提醒：$boundaryWarning');
       }
+    }
+    if (partner != null) {
+      buf.writeln('合盘对象：${partner.displayLabel}');
+    }
+    if (memoryContext != null && memoryContext.trim().isNotEmpty) {
+      buf.writeln('长期记忆：\n$memoryContext');
     }
     buf.writeln();
     buf.writeln(
@@ -497,6 +1170,8 @@ class TianfuHarnessOrchestrator {
   static TianfuHarnessTrace _buildAgentTrace({
     required PrunedFeaturePack pack,
     required List<TianfuThinkingStage> stages,
+    required List<ChartStepSnapshot> chartSteps,
+    required List<String> followUpSuggestions,
     required List<int> calledYears,
     required ({
       Map<String, dynamic>? bazi,
@@ -541,13 +1216,15 @@ class TianfuHarnessOrchestrator {
       confidenceBreakdown: [
         ...baseConf.breakdown,
         if (stages.isNotEmpty)
-          '自主 Function Calling ${stages.length} 轮 · 真实调用 $totalTools 项确定性原子工具',
+          '多波次隔离 Sub-Agent ${stages.length} 波 · 真实调用 $totalTools 项确定性原子工具',
       ],
       prunedRulesCount: pack.prunedRulesCount,
       prunedRulesNotes: pack.prunedRulesNotes,
       totalDurationMs: elapsedMs,
       thinkingSeconds: (elapsedMs / 1000).round(),
       liveChartState: liveChartState,
+      chartSteps: chartSteps,
+      followUpSuggestions: followUpSuggestions,
     );
   }
 
@@ -913,6 +1590,108 @@ class TianfuHarnessOrchestrator {
     ];
   }
 
+  static String _formatToolEvidenceForMerge(
+    String badge,
+    String title, {
+    required String toolName,
+    required Map<String, dynamic> out,
+  }) {
+    String clip(String s, int maxLen) =>
+        s.length > maxLen ? '${s.substring(0, maxLen)}…' : s;
+
+    if (out.containsKey('error')) {
+      return '- [$badge] $title => 错误: ${out['error']}';
+    }
+
+    if (toolName.startsWith('qimen_')) {
+      final parts = <String>[];
+      if (out['dunLabel'] != null) parts.add('局:${out['dunLabel']}');
+      if (out['pillars'] != null) parts.add('四柱:${out['pillars']}');
+      if (out['zhiFuStar'] != null) {
+        parts.add('值符:${out['zhiFuStar']}(${out['zhiFuPalace'] ?? ''})');
+      }
+      if (out['zhiFu'] != null && out['zhiFuStar'] == null) {
+        parts.add('值符:${out['zhiFu']}');
+      }
+      if (out['zhiShiDoor'] != null) {
+        parts.add(
+          '值使:${out['zhiShiDoor']}(${out['zhiShiPalaceName'] ?? out['zhiShiPalace'] ?? ''})',
+        );
+      }
+      if (out['zhiShi'] != null && out['zhiShiDoor'] == null) {
+        parts.add('值使:${out['zhiShi']}');
+      }
+      if (out['overallTone'] != null) parts.add('气场:${out['overallTone']}');
+      if (out['useGodName'] != null) parts.add('用神:${out['useGodName']}');
+      String fmtPalace(Object? raw) {
+        if (raw is! Map) return '';
+        final pName = raw['palaceName'] ?? '';
+        final el = raw['element'] ?? '';
+        final star = raw['star'] ?? '';
+        final door = raw['door'] ?? '';
+        final deity = raw['deity'] ?? '';
+        final h = raw['heavenStem'] ?? '';
+        final e = raw['earthStem'] ?? '';
+        final pat = (raw['stemPattern'] ?? '').toString();
+        final season = raw['seasonState'] ?? '';
+        final flags = ((raw['flags'] as List?) ?? const []).join('/');
+        return '$pName($el·$deity/$star/$door/$h+$e'
+            '${season.toString().isNotEmpty ? '·$season' : ''}'
+            '${pat.isNotEmpty ? '·$pat' : ''}'
+            '${flags.isNotEmpty ? '·$flags' : ''})';
+      }
+      if (out['useGodPalace'] is Map) {
+        parts.add('用神宫:${fmtPalace(out['useGodPalace'])}');
+      }
+      if (out['selfPalace'] is Map) {
+        parts.add('日干${out['selfDayGan'] ?? ''}宫:${fmtPalace(out['selfPalace'])}');
+      }
+      if (out['comparison'] is Map) {
+        final cmp = out['comparison'] as Map;
+        if (cmp['relationSummary'] != null) {
+          parts.add('关系:${cmp['relationSummary']}');
+        }
+        if (cmp['dynamics'] != null) parts.add('主客:${cmp['dynamics']}');
+      }
+      if (out['diskPosition'] != null) parts.add('盘:${out['diskPosition']}');
+      if (out['seasonState'] != null) parts.add('旺衰:${out['seasonState']}');
+      final refNums = out['referenceNumbers'] ?? out['recommendedNumbers'];
+      if (refNums != null) parts.add('参考数:$refNums');
+      final basis = out['ruleNote'] ?? out['basis'];
+      if (basis != null) parts.add('依据:$basis');
+      final natDays = out['naturalTimingDays'] ?? out['timingDays'];
+      if (natDays != null) parts.add('自然应期天数:$natDays');
+      if (out['naturalTimingDates'] != null) {
+        parts.add('自然应期日:${out['naturalTimingDates']}');
+      }
+      final hitList = (out['hitDays'] ?? out['hits']);
+      if (hitList is List && hitList.isNotEmpty) {
+        final hitText = hitList.take(5).map((item) {
+          if (item is Map) {
+            final d = item['date'] ?? '';
+            final wd = item['weekday'] ?? '';
+            final gz = item['dayGanZhi'] ?? '';
+            final tr = item['triggers'] is List
+                ? (item['triggers'] as List).join(';')
+                : (item['reason'] ?? '');
+            return '$d($wd/$gz):$tr';
+          }
+          return item.toString();
+        }).join(' | ');
+        parts.add('命中:$hitText');
+      }
+      final detail = parts.isNotEmpty ? parts.join('；') : jsonEncode(out);
+      return '- [$badge] $title => ${clip(detail, 360)}';
+    }
+
+    final summary = _summarizeToolOutput(out);
+    final raw = jsonEncode(out);
+    if (raw.length <= 220 && raw != summary) {
+      return '- [$badge] $title => $summary | $raw';
+    }
+    return '- [$badge] $title => $summary';
+  }
+
   static String _summarizeToolOutput(Map<String, dynamic> obj) {
     if (obj.containsKey('error')) return '错误: ${obj['error']}';
     if (obj.containsKey('dunLabel') && obj.containsKey('zhiFuStar')) {
@@ -925,8 +1704,15 @@ class TianfuHarnessOrchestrator {
       final cmp = obj['comparison'] as Map;
       return '${obj['useGodName']}与日干对照 · ${cmp['relationSummary'] ?? ''}';
     }
+    if (obj.containsKey('referenceNumbers')) {
+      return '参考数 ${obj['referenceNumbers']} · ${obj['ruleNote'] ?? ''}';
+    }
     if (obj.containsKey('recommendedNumbers')) {
       return '参考数 ${obj['recommendedNumbers']} · ${obj['basis'] ?? ''}';
+    }
+    if (obj.containsKey('naturalTimingDays') && obj.containsKey('hitDays')) {
+      final hits = (obj['hitDays'] as List?) ?? const [];
+      return '自然应期 ${obj['naturalTimingDays']}天 · 窗口命中 ${hits.length} 个节点';
     }
     if (obj.containsKey('timingDays') && obj.containsKey('hits')) {
       final hits = (obj['hits'] as List?) ?? const [];
@@ -955,5 +1741,88 @@ class TianfuHarnessOrchestrator {
     }
     final raw = jsonEncode(obj);
     return raw.length > 90 ? '${raw.substring(0, 90)}…' : raw;
+  }
+}
+
+/// 流式过滤器: 在不向用户界面露出 `<!--FOLLOWUPS:...-->` 原始标记的前提下，
+/// 安全缓冲可能的标记前缀并在流式结束时提取追问列表。
+class _FollowUpMarkerFilter {
+  static const String _startMarker = '<!--FOLLOWUPS:';
+  static const String _endMarker = '-->';
+
+  String _pending = '';
+  bool _inMarker = false;
+  String _markerBuf = '';
+  final List<String> extractedFollowUps = [];
+
+  String add(String chunk) {
+    if (chunk.isEmpty) return '';
+    if (_inMarker) {
+      _markerBuf += chunk;
+      final endIdx = _markerBuf.indexOf(_endMarker);
+      if (endIdx >= 0) {
+        final raw = _markerBuf.substring(0, endIdx);
+        _parseFollowUps(raw);
+        final rest = _markerBuf.substring(endIdx + _endMarker.length);
+        _markerBuf = '';
+        _inMarker = false;
+        return rest;
+      }
+      return '';
+    }
+
+    final combined = _pending + chunk;
+    _pending = '';
+    final idx = combined.indexOf(_startMarker);
+    if (idx >= 0) {
+      final before = combined.substring(0, idx);
+      final after = combined.substring(idx + _startMarker.length);
+      final endIdx = after.indexOf(_endMarker);
+      if (endIdx >= 0) {
+        _parseFollowUps(after.substring(0, endIdx));
+        return before + after.substring(endIdx + _endMarker.length);
+      } else {
+        _inMarker = true;
+        _markerBuf = after;
+        return before;
+      }
+    }
+
+    // 保留尾部可能匹配 `_startMarker` 前缀的片段
+    final maxPrefix =
+        combined.length < _startMarker.length - 1 ? combined.length : _startMarker.length - 1;
+    for (var len = maxPrefix; len > 0; len--) {
+      if (_startMarker.startsWith(combined.substring(combined.length - len))) {
+        _pending = combined.substring(combined.length - len);
+        return combined.substring(0, combined.length - len);
+      }
+    }
+    return combined;
+  }
+
+  String flush() {
+    if (_inMarker) {
+      _parseFollowUps(_markerBuf);
+      _markerBuf = '';
+      _inMarker = false;
+      return '';
+    }
+    final out = _pending;
+    _pending = '';
+    return out;
+  }
+
+  void _parseFollowUps(String raw) {
+    final parts = raw
+        .split(RegExp(r'[|\n；;]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && s.length <= 60)
+        .take(3)
+        .toList();
+    if (parts.isNotEmpty) {
+      extractedFollowUps
+        ..clear()
+        ..addAll(parts);
+    }
   }
 }

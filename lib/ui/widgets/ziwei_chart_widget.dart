@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../theme/tianfu_theme.dart';
+
 class ZiWeiChartWidget extends StatelessWidget {
   /// 12 宫数据, 每项含: name, zhi, ganZhi, stars, luckyStars, badStars,
   /// minorStars?, daXianRange?, natalSiHua?, liXinSiHua?, xiangXinSiHua?,
@@ -15,6 +17,8 @@ class ZiWeiChartWidget extends StatelessWidget {
   final String? activeDaXianZhi;
   final String? activeLiuNianZhi;
   final String? liveFocusLabel;
+  /// 当前查询宫位地支（以 1.8px 琥珀高亮框突出标注）.
+  final List<String> highlightPalaceZhis;
 
   const ZiWeiChartWidget({
     super.key,
@@ -24,6 +28,7 @@ class ZiWeiChartWidget extends StatelessWidget {
     this.activeDaXianZhi,
     this.activeLiuNianZhi,
     this.liveFocusLabel,
+    this.highlightPalaceZhis = const [],
   });
 
   /// 12 地支在 4x4 网格中的位置 (row, col).
@@ -48,6 +53,21 @@ class ZiWeiChartWidget extends StatelessWidget {
         _ => '',
       };
 
+  /// 紫微 12 宫逆时针标准简称（命/兄/夫/子/财/疾/迁/友/官/田/福/父）.
+  static const List<String> _palaceShortOrder = [
+    '命', '兄', '夫', '子', '财', '疾', '迁', '友', '官', '田', '福', '父',
+  ];
+
+  static String? _overlayTag(String? anchorZhi, String currentZhi, String prefix) {
+    if (anchorZhi == null || anchorZhi.isEmpty) return null;
+    final anchorIdx = _zhiOrder.indexOf(anchorZhi);
+    final curIdx = _zhiOrder.indexOf(currentZhi);
+    if (anchorIdx < 0 || curIdx < 0) return null;
+    // 紫微十二宫自命宫起逆时针排布
+    final offset = (anchorIdx - curIdx + 12) % 12;
+    return '$prefix${_palaceShortOrder[offset]}';
+  }
+
   static Color _siHuaBgColor(String letter) => switch (letter) {
         'A' => const Color(0xFFF3D5A5),
         'B' => const Color(0xFFD9C9F2),
@@ -57,28 +77,28 @@ class ZiWeiChartWidget extends StatelessWidget {
       };
 
   static Color _siHuaFgColor(String letter) => switch (letter) {
-        'A' => const Color(0xFFB35C00),
-        'B' => const Color(0xFF4F2B96),
-        'C' => const Color(0xFF1F6E3D),
-        'D' => const Color(0xFFAD233B),
+        'A' => const Color(0xFFE65100),
+        'B' => const Color(0xFF4A148C),
+        'C' => const Color(0xFF1B5E20),
+        'D' => const Color(0xFFB71C1C),
         _ => Colors.black87,
       };
 
   @override
   Widget build(BuildContext context) {
+    final pal = TianfuPalette.of(context);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final byZhi = <String, Map<String, dynamic>>{
       for (final p in palaces) (p['zhi'] as String): p,
     };
 
     return LayoutBuilder(
       builder: (ctx, c) {
-        const outerPad = 20.0;
+        const outerPad = 18.0;
         final totalW = c.maxWidth;
         final gridW = (totalW - outerPad * 2).clamp(240.0, 560.0);
         final cellW = gridW / 4;
-        final cellH = (cellW * 1.18).clamp(84.0, 146.0);
+        final cellH = (cellW * 1.24).clamp(88.0, 148.0);
         final gridH = cellH * 4;
         final totalH = gridH + outerPad * 2;
         final leftOffset = (totalW - gridW) / 2;
@@ -97,13 +117,8 @@ class ZiWeiChartWidget extends StatelessWidget {
                 height: gridH,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: isDark
-                        ? theme.colorScheme.surfaceContainerLow
-                        : Colors.white,
-                    border: Border.all(
-                      color: theme.colorScheme.outlineVariant,
-                      width: 1,
-                    ),
+                    color: pal.drawerContent,
+                    border: Border.all(color: pal.border, width: 0.9),
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -118,6 +133,7 @@ class ZiWeiChartWidget extends StatelessWidget {
                   cellW,
                   cellH,
                   theme,
+                  pal,
                 ),
               // 中心 2x2 命主信息区
               Positioned(
@@ -142,18 +158,18 @@ class ZiWeiChartWidget extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.14),
+                            color: pal.brandAmber.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color: accent.withValues(alpha: 0.35),
+                              color: pal.brandAmber.withValues(alpha: 0.4),
                             ),
                           ),
                           child: Text(
                             liveFocusLabel!,
                             style: TextStyle(
-                              fontSize: (cellW * 0.11).clamp(9.5, 11.5),
-                              fontWeight: FontWeight.w700,
-                              color: accent,
+                              fontSize: (cellW * 0.105).clamp(9.0, 11.0),
+                              fontWeight: FontWeight.w600,
+                              color: pal.brandAmber,
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -162,10 +178,10 @@ class ZiWeiChartWidget extends StatelessWidget {
                       Text(
                         centerInfo,
                         textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurface,
-                          height: 1.55,
-                          fontSize: (cellW * 0.12).clamp(10.0, 12.5),
+                        style: TextStyle(
+                          color: pal.foreground,
+                          height: 1.6,
+                          fontSize: (cellW * 0.112).clamp(9.5, 11.5),
                         ),
                       ),
                     ],
@@ -182,9 +198,7 @@ class ZiWeiChartWidget extends StatelessWidget {
                       topOffset: outerPad,
                       cellW: cellW,
                       cellH: cellH,
-                      lineColor: isDark
-                          ? Colors.white.withValues(alpha: 0.42)
-                          : const Color(0xFF7D8590),
+                      lineColor: pal.ziweiArrow,
                     ),
                   ),
                 ),
@@ -204,6 +218,7 @@ class ZiWeiChartWidget extends StatelessWidget {
     double cellW,
     double cellH,
     ThemeData theme,
+    TianfuPalette pal,
   ) {
     final pos = _zhiToCell[zhiIdx]!;
     final zhi = _zhiOrder[zhiIdx];
@@ -212,12 +227,11 @@ class ZiWeiChartWidget extends StatelessWidget {
 
     final isMing = palace['isMing'] == true;
     final isShen = palace['isShen'] == true;
-    final isDaXian = activeDaXianZhi != null
-        ? zhi == activeDaXianZhi
-        : palace['isCurrentDaXian'] == true;
-    final isLiuNian = activeLiuNianZhi != null
-        ? zhi == activeLiuNianZhi
-        : palace['isLiuNian'] == true;
+    final isQueried = highlightPalaceZhis.contains(zhi);
+    final hasActiveOverlay =
+        (activeLiuNianZhi ?? '').isNotEmpty || (activeDaXianZhi ?? '').isNotEmpty;
+    final yearTag = _overlayTag(activeLiuNianZhi, zhi, '年');
+    final daXianTag = _overlayTag(activeDaXianZhi, zhi, '大');
 
     final stars = ((palace['stars'] as List?) ?? const []).cast<String>();
     final luckyStars =
@@ -230,22 +244,18 @@ class ZiWeiChartWidget extends StatelessWidget {
     final rawName = (palace['name'] as String?) ?? '';
     final displayName = rawName == '仆役' ? '交友' : rawName;
 
-    final Color? tint = isLiuNian
-        ? Colors.green.withValues(alpha: 0.11)
-        : (isDaXian
-            ? Colors.orange.withValues(alpha: 0.10)
-            : (isMing ? accent.withValues(alpha: 0.08) : null));
-    final borderColor = isLiuNian
-        ? Colors.green.shade600
-        : (isDaXian
-            ? Colors.orange.shade600
-            : (isMing
-                ? accent.withValues(alpha: 0.7)
-                : theme.colorScheme.outlineVariant.withValues(alpha: 0.7)));
-    final borderW = (isLiuNian || isDaXian || isMing) ? 1.5 : 0.7;
+    final Color? tint = isQueried
+        ? pal.brandAmber.withValues(alpha: 0.09)
+        : (isMing && !hasActiveOverlay
+            ? pal.foreground.withValues(alpha: 0.03)
+            : null);
+    final borderColor = isQueried
+        ? pal.brandAmber
+        : pal.border.withValues(alpha: 0.72);
+    final borderW = isQueried ? 1.8 : 0.65;
 
-    final starFont = (cellW * 0.125).clamp(9.5, 12.5);
-    final metaFont = (cellW * 0.105).clamp(8.5, 11.0);
+    final starFont = (cellW * 0.122).clamp(9.2, 12.0);
+    final metaFont = (cellW * 0.102).clamp(8.5, 10.5);
 
     return Positioned(
       left: leftOffset + pos.$2 * cellW,
@@ -273,21 +283,20 @@ class ZiWeiChartWidget extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           for (final s in stars)
-                            _starRow(s, starFont, theme, kind: _StarKind.main),
+                            _starRow(s, starFont, pal, kind: _StarKind.main),
                           for (final s in luckyStars)
-                            _starRow(s, starFont * 0.94, theme,
+                            _starRow(s, starFont * 0.94, pal,
                                 kind: _StarKind.lucky),
                           for (final s in minorStars)
-                            _starRow(s, starFont * 0.92, theme,
+                            _starRow(s, starFont * 0.92, pal,
                                 kind: _StarKind.minor),
                           for (final s in badStars)
-                            _starRow(s, starFont * 0.92, theme,
+                            _starRow(s, starFont * 0.92, pal,
                                 kind: _StarKind.bad),
                         ],
                       ),
                     ),
                   ),
-                  // 右上角竖排宫干支 + 状态小标
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
@@ -298,21 +307,42 @@ class ZiWeiChartWidget extends StatelessWidget {
                           style: TextStyle(
                             fontSize: metaFont,
                             height: 1.15,
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w500,
+                            color: pal.foreground.withValues(alpha: 0.85),
+                            fontWeight: FontWeight.w400,
                           ),
                         ),
-                      if (isLiuNian)
-                        _miniTag('年', Colors.green.shade700, metaFont * 0.85),
-                      if (isDaXian)
-                        _miniTag('限', Colors.orange.shade800, metaFont * 0.85),
                       if (isShen && !isMing)
-                        _miniTag('身', accent, metaFont * 0.85),
+                        _miniOverlayBadge('身', pal.brandAmber.withValues(alpha: 0.18), pal.brandAmber),
                     ],
                   ),
                 ],
               ),
             ),
+            // 双色叠宫标签（像素级对齐：暖金底「年命」+ 亮白底「大命」）
+            if (yearTag != null || daXianTag != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (yearTag != null)
+                      _miniOverlayBadge(
+                        yearTag,
+                        const Color(0xFFC8B986),
+                        const Color(0xFF141414),
+                      ),
+                    if (daXianTag != null) ...[
+                      const SizedBox(height: 1.5),
+                      _miniOverlayBadge(
+                        daXianTag,
+                        const Color(0xFFE5E5E5),
+                        const Color(0xFF141414),
+                      ),
+                    ],
+                    const SizedBox(height: 2),
+                  ],
+                ),
+              ),
             // 底部栏: 左大限年龄区间 + 右宫名
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -322,8 +352,8 @@ class ZiWeiChartWidget extends StatelessWidget {
                     child: Text(
                       daXianRange,
                       style: TextStyle(
-                        fontSize: (metaFont * 0.88).clamp(7.5, 10.0),
-                        color: theme.colorScheme.onSurfaceVariant,
+                        fontSize: (metaFont * 0.86).clamp(7.5, 9.5),
+                        color: pal.mutedForeground,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -333,9 +363,9 @@ class ZiWeiChartWidget extends StatelessWidget {
                 Text(
                   displayName,
                   style: TextStyle(
-                    fontSize: (metaFont * 1.04).clamp(9.0, 12.0),
+                    fontSize: (metaFont * 1.05).clamp(9.0, 11.5),
                     fontWeight: FontWeight.w700,
-                    color: isMing ? accent : theme.colorScheme.onSurface,
+                    color: isQueried ? pal.brandAmber : pal.foreground,
                   ),
                 ),
               ],
@@ -346,20 +376,19 @@ class ZiWeiChartWidget extends StatelessWidget {
     );
   }
 
-  Widget _miniTag(String label, Color color, double size) {
+  Widget _miniOverlayBadge(String label, Color bg, Color fg) {
     return Container(
-      margin: const EdgeInsets.only(top: 1.5),
-      padding: const EdgeInsets.symmetric(horizontal: 2.5, vertical: 0.5),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0.8),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
+        color: bg,
         borderRadius: BorderRadius.circular(3),
       ),
       child: Text(
         label,
         style: TextStyle(
-          fontSize: size.clamp(7.5, 9.5),
-          fontWeight: FontWeight.w800,
-          color: color,
+          fontSize: 8.5,
+          fontWeight: FontWeight.w700,
+          color: fg,
           height: 1.05,
         ),
       ),
@@ -369,7 +398,7 @@ class ZiWeiChartWidget extends StatelessWidget {
   Widget _starRow(
     String raw,
     double fontSize,
-    ThemeData theme, {
+    TianfuPalette pal, {
     required _StarKind kind,
   }) {
     final hua = _siHuaSuffix(raw);
@@ -379,25 +408,25 @@ class ZiWeiChartWidget extends StatelessWidget {
     final Color textColor;
     switch (kind) {
       case _StarKind.main:
-        textColor = theme.colorScheme.onSurface;
+        textColor = pal.ziweiMainStar;
       case _StarKind.lucky:
-        textColor = const Color(0xFF2874A6);
+        textColor = pal.ziweiLuckyStar;
       case _StarKind.bad:
-        textColor = const Color(0xFFC0392B);
+        textColor = pal.ziweiBadStar;
       case _StarKind.minor:
         if (base == '禄存') {
-          textColor = const Color(0xFF2E7D32);
+          textColor = pal.ziweiLucunStar;
         } else if (base == '天马') {
-          textColor = const Color(0xFFD68910);
+          textColor = const Color(0xFFF5A623);
         } else if (base == '红鸾' || base == '天喜' || base == '天姚') {
-          textColor = const Color(0xFFC2185B);
+          textColor = pal.ziweiBadStar;
         } else {
-          textColor = theme.colorScheme.onSurfaceVariant;
+          textColor = pal.ziweiMinorStar;
         }
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 1),
+      padding: const EdgeInsets.only(bottom: 1.2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -407,7 +436,7 @@ class ZiWeiChartWidget extends StatelessWidget {
               style: TextStyle(
                 fontSize: fontSize,
                 fontWeight:
-                    kind == _StarKind.main ? FontWeight.w700 : FontWeight.w600,
+                    kind == _StarKind.main ? FontWeight.w700 : FontWeight.w400,
                 color: textColor,
                 height: 1.15,
               ),
@@ -426,7 +455,7 @@ class ZiWeiChartWidget extends StatelessWidget {
                 letter,
                 style: TextStyle(
                   fontSize: (fontSize * 0.78).clamp(7.5, 10.0),
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.w800,
                   color: _siHuaFgColor(letter),
                   height: 1.05,
                 ),

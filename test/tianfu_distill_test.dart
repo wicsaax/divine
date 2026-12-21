@@ -1045,13 +1045,22 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('divine'), findsWidgets);
+      expect(find.text('知时、知势、知止'), findsOneWidget);
+      expect(find.text('近期决策'), findsOneWidget);
+      expect(find.text('命途推演'), findsOneWidget);
+      expect(find.text('双人合盘'), findsOneWidget);
+      expect(find.text('我的记忆'), findsOneWidget);
+      expect(find.text('我的关注'), findsOneWidget);
       expect(find.text('其他占卜'), findsWidgets);
+      expect(find.text('Pro'), findsOneWidget);
+      expect(find.textContaining('天府'), findsNothing);
+
+      // 点击右上角展开命盘图标后，右侧悬浮抽屉呈现三页签
+      await tester.tap(find.byTooltip('展开命盘'));
+      await tester.pumpAndSettle();
       expect(find.text('紫微斗数'), findsOneWidget);
       expect(find.text('八字奇门'), findsOneWidget);
       expect(find.text('分析报告'), findsOneWidget);
-      expect(find.text('深度推演'), findsOneWidget);
-      expect(find.text('极速合参'), findsOneWidget);
-      expect(find.textContaining('天府'), findsNothing);
 
       // 进入「其他占卜」应收纳非重叠的 15 种工具（含是否占卜/塔罗），绝不重复八字/紫微/奇门
       await tester.tap(find.text('其他占卜').first);
@@ -1206,6 +1215,7 @@ void main() {
         result: res,
         question: '2027年如何，顺便看这周休假',
         referenceDateTime: DateTime(2026, 12, 21, 14, 0),
+        reasoningDepth: 'low',
         httpClient: mockClient,
       )) {
         if (ev.kind == TianfuEventKind.trace && ev.trace != null) {
@@ -1246,6 +1256,277 @@ void main() {
       expect(lastTrace.liveChartState?.activeDaYunGz, '己亥');
       expect(lastTrace.liveChartState?.liveQiMenChart, isNotNull);
       expect(contentBuf.toString(), contains('丁未流年'));
+    });
+
+    test('v2.0: 隔离 Multi-Sub-Agent 工具范围、合盘对比与八字刑冲弧线叠加', () {
+      final res = TianfuEngine().perform(
+        variantKey: 'overall',
+        inputs: const {
+          'birthdate': '1996-09-01',
+          'birthtime': '04:00',
+          'gender': '男',
+        },
+      );
+      final charts = TianfuDistilledBuilder.extractCharts(res);
+      const partner = PartnerSpec(
+        name: '林某',
+        birthYearOnly: 1998,
+        gender: '女',
+        relation: '恋人',
+      );
+      final reg = TianfuToolRegistry(
+        baziExtras: charts.bazi,
+        ziweiExtras: charts.ziwei,
+        qimenExtras: charts.qimen,
+        gender: '男',
+        partner: partner,
+      );
+
+      // 1. 严格作用域工具隔离
+      final baziNames = reg
+          .toolsForIsolatedSubAgent('bazi')
+          .map((t) => (t['function'] as Map)['name'] as String)
+          .toList();
+      final ziweiNames = reg
+          .toolsForIsolatedSubAgent('ziwei')
+          .map((t) => (t['function'] as Map)['name'] as String)
+          .toList();
+      final qimenNames = reg
+          .toolsForIsolatedSubAgent('qimen')
+          .map((t) => (t['function'] as Map)['name'] as String)
+          .toList();
+
+      expect(baziNames.every((n) => n.startsWith('bazi_')), isTrue);
+      expect(baziNames, contains('bazi_compatibility_compare'));
+      expect(ziweiNames.every((n) => n.startsWith('ziwei_')), isTrue);
+      expect(qimenNames.every((n) => n.startsWith('qimen_')), isTrue);
+
+      // 2. 双人合盘工具（仅出生年模式 & 完整生辰模式）
+      final yrCmp = reg.execute('bazi_compatibility_compare', {'relation': '恋人'});
+      expect(yrCmp['mode'], 'birth_year_only');
+      expect(yrCmp['partnerYearGanZhi'], '戊寅');
+
+      final regFull = TianfuToolRegistry(
+        baziExtras: charts.bazi,
+        partner: const PartnerSpec(
+          name: '陈某',
+          birthDate: '1998-05-12',
+          birthTime: '10:30',
+          gender: '女',
+          relation: '配偶',
+        ),
+      );
+      final fullCmp =
+          regFull.execute('bazi_compatibility_compare', {'relation': '配偶'});
+      expect(fullCmp['mode'], 'full_chart');
+      expect(fullCmp['tenGodView'].toString(), isNotEmpty);
+
+      // 3. 八字刑冲合会虚线弧提取
+      final clashArcs = TianfuToolRegistry.extractBaziRelationOverlays(
+        toolName: 'bazi_pair_effect',
+        args: const {'pair': '寅申相冲'},
+        baziExtras: charts.bazi,
+      );
+      expect(clashArcs.length, 1);
+      expect(clashArcs.first.row, 'zhi');
+      expect(clashArcs.first.label, '冲');
+      expect({clashArcs.first.colA, clashArcs.first.colB}, {'month', 'hour'});
+
+      final contestArcs = TianfuToolRegistry.extractBaziRelationOverlays(
+        toolName: 'bazi_pair_effect',
+        args: const {'pair': '丙辛争合'},
+        baziExtras: charts.bazi,
+      );
+      expect(contestArcs.length, 2);
+      expect(contestArcs.every((a) => a.row == 'gan' && a.label == '合'), isTrue);
+
+      final lnArcs = TianfuToolRegistry.extractBaziRelationOverlays(
+        toolName: 'bazi_query_liunian',
+        args: const {'year': 2027},
+        baziExtras: charts.bazi,
+        daYunGz: '己亥',
+        liuNianGz: '丁未',
+      );
+      expect(lnArcs.any((a) => a.colA == 'liunian' && a.colB == 'day' && a.label == '冲'), isTrue);
+
+      final dyArcs = TianfuToolRegistry.extractBaziRelationOverlays(
+        toolName: 'bazi_query_dayun',
+        args: const {'year': 2027},
+        baziExtras: charts.bazi,
+        daYunGz: '己亥',
+        liuNianGz: '丁未',
+      );
+      expect(dyArcs.any((a) => a.colA == 'dayun' && a.colB == 'hour' && a.label == '合'), isTrue);
+    });
+
+    test('v2.0: Pro Medium 三波次隔离 Sub-Agent + 步进快照 + 追问标记剥离', () async {
+      final res = TianfuEngine().perform(
+        variantKey: 'overall',
+        inputs: const {
+          'birthdate': '1996-09-01',
+          'birthtime': '04:00',
+          'gender': '男',
+        },
+      );
+
+      final capturedBodies = <Map<String, dynamic>>[];
+      var callNo = 0;
+
+      http.StreamedResponse sseResp(List<Map<String, dynamic>> chunks) {
+        final lines = StringBuffer();
+        for (final c in chunks) {
+          lines.writeln('data: ${jsonEncode(c)}');
+        }
+        lines.writeln('data: [DONE]');
+        return http.StreamedResponse(
+          Stream<List<int>>.value(utf8.encode(lines.toString())),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      }
+
+      final mockClient = MockClient.streaming((req, bodyStream) async {
+        final body = jsonDecode(await bodyStream.bytesToString()) as Map<String, dynamic>;
+        capturedBodies.add(body);
+        callNo++;
+
+        if (callNo == 1) {
+          // Wave 1 (bazi) Round 1: call bazi_pair_effect(寅申相冲)
+          return sseResp([
+            {
+              'choices': [
+                {
+                  'delta': {
+                    'tool_calls': [
+                      {
+                        'index': 0,
+                        'id': 'b1',
+                        'type': 'function',
+                        'function': {
+                          'name': 'bazi_pair_effect',
+                          'arguments': '{"pair":"寅申相冲"}'
+                        }
+                      }
+                    ]
+                  },
+                  'finish_reason': 'tool_calls'
+                }
+              ]
+            },
+          ]);
+        }
+        if (callNo == 2) {
+          // Wave 1 (bazi) Round 2: wave summary
+          return sseResp([
+            {
+              'choices': [
+                {'delta': {'content': '八字原局寅申相冲，财根不稳。'}, 'finish_reason': 'stop'}
+              ]
+            },
+          ]);
+        }
+        if (callNo == 3) {
+          // Wave 2 (ziwei) Round 1: query 2027 命宫
+          return sseResp([
+            {
+              'choices': [
+                {
+                  'delta': {
+                    'tool_calls': [
+                      {
+                        'index': 0,
+                        'id': 'z1',
+                        'type': 'function',
+                        'function': {
+                          'name': 'ziwei_query_year_overlay',
+                          'arguments': '{"year":2027,"palace_role":"命宫"}'
+                        }
+                      }
+                    ]
+                  },
+                  'finish_reason': 'tool_calls'
+                }
+              ]
+            },
+          ]);
+        }
+        if (callNo == 4) {
+          // Wave 2 (ziwei) Round 2: wave summary
+          return sseResp([
+            {
+              'choices': [
+                {'delta': {'content': '紫微2027流年命宫叠父母宫。'}, 'finish_reason': 'stop'}
+              ]
+            },
+          ]);
+        }
+        // Wave 3 (merge): split FOLLOWUPS marker across chunks to verify streaming filter
+        return sseResp([
+          {
+            'choices': [
+              {'delta': {'content': '主判断\n2027外部压力上升。\n<!--FOLL'}, 'finish_reason': null}
+            ]
+          },
+          {
+            'choices': [
+              {'delta': {'content': 'OWUPS:2027哪月最紧|适合换工作吗|看看本周休假-->'}, 'finish_reason': 'stop'}
+            ]
+          },
+        ]);
+      });
+
+      final cfg = LLMConnectionOptions(
+        endpoint: 'https://api.deepseek.com/v1',
+        model: 'deepseek-flash',
+        apiKey: 'sk-test-mock',
+      );
+
+      final contentBuf = StringBuffer();
+      TianfuHarnessTrace? lastTrace;
+      await for (final ev in TianfuHarnessOrchestrator.runStream(
+        config: cfg,
+        result: res,
+        question: '2027年如何',
+        reasoningDepth: 'medium',
+        scenario: TianfuScenario.lifeTracking,
+        referenceDateTime: DateTime(2026, 12, 21, 14, 0),
+        httpClient: mockClient,
+      )) {
+        if (ev.kind == TianfuEventKind.trace && ev.trace != null) {
+          lastTrace = ev.trace;
+        } else if (ev.kind == TianfuEventKind.chunk &&
+            ev.chunk?.type == LLMChunkType.content) {
+          contentBuf.write(ev.chunk!.text);
+        }
+      }
+
+      // 校验 Wave 1 只看到 bazi_* 工具，Wave 2 只看到 ziwei_* 工具
+      final w1Tools = (capturedBodies[0]['tools'] as List)
+          .map((t) => ((t as Map)['function'] as Map)['name'] as String)
+          .toList();
+      final w2Tools = (capturedBodies[2]['tools'] as List)
+          .map((t) => ((t as Map)['function'] as Map)['name'] as String)
+          .toList();
+      expect(w1Tools.every((n) => n.startsWith('bazi_')), isTrue);
+      expect(w2Tools.every((n) => n.startsWith('ziwei_')), isTrue);
+
+      // 校验最终输出剥离了 FOLLOWUPS 标记且解析出 3 条追问
+      expect(contentBuf.toString(), contains('2027外部压力上升'));
+      expect(contentBuf.toString(), isNot(contains('FOLLOWUPS')));
+      expect(lastTrace!.followUpSuggestions, ['2027哪月最紧', '适合换工作吗', '看看本周休假']);
+
+      // 校验生成了 4 帧步进快照: init -> bazi_pair_effect(冲弧线) -> ziwei_query_year_overlay(2027) -> report
+      expect(lastTrace.chartSteps.length, 4);
+      expect(lastTrace.chartSteps[1].liveState.baziHighlights.first.label, '冲');
+      expect(lastTrace.chartSteps[2].liveState.preferredTab, 'ziwei');
+      expect(lastTrace.chartSteps[2].liveState.activeYear, 2027);
+      expect(lastTrace.chartSteps[3].categoryTag, 'Report');
+
+      // JSON 往返序列化兼容
+      final roundTrip = TianfuHarnessTrace.fromJson(lastTrace.toJson());
+      expect(roundTrip.chartSteps.length, 4);
+      expect(roundTrip.followUpSuggestions.length, 3);
+      expect(roundTrip.chartSteps[1].liveState.baziHighlights.first.label, '冲');
     });
   });
 }

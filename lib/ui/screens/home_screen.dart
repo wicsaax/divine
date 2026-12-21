@@ -1,8 +1,7 @@
-// divine 主工作台（全面重构版）:
-//   - 对话优先 + 实时动态三合一命盘（紫微斗数 | 八字奇门 | 分析报告）
-//   - 宽屏 (HomeOS 网页端 ≥ 880px): 左侧会话栏 + 中央对话流 + 右侧实时联动命盘分栏
-//   - 窄屏 (纯血鸿蒙端 / 手机端 < 880px): 全屏对话 + 顶部实时命盘状态条 + 全屏命盘弹窗 (含 × 关闭)
-//   - 原有 15 种非重叠占卜法（是否占卜、塔罗、六爻、梅花、占星、解梦等）统一收敛至「其他占卜」入口。
+// divine v2.0.0 主工作台（像素级单色炭黑 / 宣纸浅白双主题 + 实时步进三合一命盘 + 多波次隔离 Sub-Agent）
+// 左侧导航栏（命主切换 / 我的记忆 / 我的关注 / 新对话 / 收藏 / 历史 / 其他占卜 / 主题切换 / 设置）
+// 中央工作区（新对话三大场景入口 & 复合输入框 / 纵线思考时间轴 & 推荐追问 / 我的记忆 / 我的关注）
+// 右侧悬浮抽屉（紫微斗数 | 八字奇门 | 分析报告 + Step X/N 步进回放滑块）
 
 import 'dart:async';
 
@@ -13,27 +12,34 @@ import 'package:intl/intl.dart';
 import '../../core/divination.dart';
 import '../../core/qimen.dart';
 import '../../core/tianfu_engine.dart';
-import '../../i18n/strings.dart';
 import '../../llm/client.dart';
 import '../../llm/config.dart';
 import '../../llm/stream_service.dart';
 import '../../storage/app_settings.dart';
 import '../../storage/history.dart';
+import '../../storage/memory_store.dart';
 import '../../storage/profile.dart';
 import '../../storage/prompt_store.dart';
 import '../../tianfu/distilled_prompt.dart';
 import '../../tianfu/harness_orchestrator.dart';
 import '../../tianfu/models.dart';
 import '../../tianfu/rule_pruner.dart';
+import '../theme/tianfu_theme.dart';
+import '../widgets/tianfu_popovers.dart';
+import '../widgets/tianfu_subpages.dart';
 import '../widgets/tianfu_trace_panel.dart';
 import '../widgets/tianfu_tri_chart_widget.dart';
-import 'history_screen.dart';
 import 'other_divination_screen.dart';
-import 'profiles_screen.dart';
 import 'reading_screen.dart';
 import 'settings_screen.dart';
 
-const Color _kBrandAccent = Color(0xFF7A4E1D);
+enum _HomeView { chat, memory, focus }
+
+class _PromptExample {
+  final String category;
+  final String prompt;
+  const _PromptExample(this.category, this.prompt);
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.config});
@@ -50,18 +56,26 @@ class _HomeScreenState extends State<HomeScreen> {
   final _scrollCtl = ScrollController();
 
   late LLMConfig _config = widget.config;
-  late TianfuInferenceMode _mode = AppSettings.instance.tianfuMode;
-  bool _autoOpenedDefault = false;
+  _HomeView _view = _HomeView.chat;
+  TianfuScenario _scenario = TianfuScenario.recentDecisions;
+  PartnerSpec? _partner;
+  DateTime? _customQimenTime;
+  int _promptSetIndex = 0;
 
   List<BirthProfile> _profiles = [];
   BirthProfile? _activeProfile;
   List<ReadingRecord> _history = [];
+  bool _favoritesOpen = true;
+  bool _historyOpen = true;
 
   // 当前对话会话态
   late String _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
   String _sessionTitle = '';
+  bool _sessionFavorite = false;
   DivinationResult? _activeResult;
   TianfuLiveChartState? _liveChartState;
+  List<ChartStepSnapshot> _chartSteps = [];
+  int _activeChartStepIndex = 0; // 0-based
   final List<ChatMessage> _messages = [];
 
   // 流式运行态
@@ -73,11 +87,51 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _error;
   StreamSubscription<dynamic>? _activeSub;
 
-  // 宽屏分栏开关
-  bool _showChartPane = true;
+  // 布局开关
   bool _showSidebar = true;
-  int _chartInitialTab = 1; // 0=紫微斗数, 1=八字奇门, 2=分析报告
+  bool _showChartPane = false; // 欢迎页默认收起，对话或点击缩略盘条即展开
+  int? _chartInitialTab;
   StateSetter? _modalSheetSetState;
+  bool _autoOpenedDefault = false;
+
+  static const Map<TianfuScenario, List<List<_PromptExample>>> _scenarioPrompts = {
+    TianfuScenario.recentDecisions: [
+      [
+        _PromptExample('择日', '这周想休假，休几天、哪天开始休合适？'),
+        _PromptExample('抉择', '朋友想借钱，既担心还款又怕伤感情，怎么处理？'),
+        _PromptExample('风险', '下周有一场重要面试，但只准备了一半，结果会如何？'),
+      ],
+      [
+        _PromptExample('择日', '近期哪几天更适合签约或推进关键谈判？'),
+        _PromptExample('抉择', '手头有个副业合作机会，现在入场合适吗？'),
+        _PromptExample('风险', '这笔大额消费或投资，近期推进有什么隐患？'),
+      ],
+    ],
+    TianfuScenario.lifeTracking: [
+      [
+        _PromptExample('事业', '看看我的八字原局格局，适合走哪条发展路线？'),
+        _PromptExample('流年', '2027年整体运势如何，事业与感情要注意什么？'),
+        _PromptExample('成长', '我最大的优势和盲区是什么，如何发挥所长？'),
+      ],
+      [
+        _PromptExample('事业', '现在工作稳定但成长有限，今年适合变动吗？'),
+        _PromptExample('感情', '稳定的感情对我的事业是助力还是牵制？'),
+        _PromptExample('财运', '我的财路先天厚薄如何，未来三年哪个窗口更强？'),
+      ],
+    ],
+    TianfuScenario.oneOnOne: [
+      [
+        _PromptExample('协作', '我们最近沟通总卡壳，矛盾根源可能在哪里？'),
+        _PromptExample('感情', '对方最近联系变少，这段关系的发展趋势如何？'),
+        _PromptExample('亲友', '该如何理解对方的性格，相处边界怎么把握？'),
+      ],
+      [
+        _PromptExample('合作', '我们适合长期合伙做事吗，分工和利益怎么定更稳？'),
+        _PromptExample('婚恋', '双方性格互补还是容易硬碰硬，需要注意哪些节点？'),
+        _PromptExample('亲友', '在重要家庭决策上，怎样沟通阻力最小？'),
+      ],
+    ],
+  };
 
   @override
   void initState() {
@@ -102,10 +156,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onSettingsChanged() {
-    if (!mounted) return;
-    if (_mode != AppSettings.instance.tianfuMode) {
-      setState(() => _mode = AppSettings.instance.tianfuMode);
-    }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -139,9 +190,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _profiles = profiles;
       _activeProfile = picked;
       _history = history.reversed.toList();
-      if (picked != null) {
-        _rebuildBaseChartForProfile(picked);
-      }
+      if (picked != null) _rebuildBaseChartForProfile(picked);
     });
   }
 
@@ -149,6 +198,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if ((profile.birthDate ?? '').trim().isEmpty) {
       _activeResult = null;
       _liveChartState = null;
+      _chartSteps = [];
+      _activeChartStepIndex = 0;
       return;
     }
     final res = TianfuEngine().perform(
@@ -156,29 +207,70 @@ class _HomeScreenState extends State<HomeScreen> {
       inputs: profile.toEngineInputs(),
     );
     final charts = TianfuDistilledBuilder.extractCharts(res);
-    _activeResult = res;
-    _liveChartState = TianfuDistilledBuilder.buildLiveChartState(
+    final baseState = TianfuDistilledBuilder.buildLiveChartState(
       baziExtras: charts.bazi,
       ziweiExtras: charts.ziwei,
-      preferredTab: 'bazi_qimen',
+      preferredTab: charts.ziwei != null ? 'ziwei' : 'bazi_qimen',
+      badgeLabel: '原局',
     );
+    _activeResult = res;
+    _liveChartState = baseState;
+    _chartSteps = [
+      ChartStepSnapshot(
+        stepIndex: 1,
+        categoryTag: charts.ziwei != null ? 'Ziwei' : 'BaZi Qimen',
+        title: '命盘初始化完成',
+        toolName: 'init',
+        liveState: baseState,
+      ),
+    ];
+    _activeChartStepIndex = 0;
   }
 
   void _notifyChartUi() {
     _modalSheetSetState?.call(() {});
   }
 
-  void _mergeLiveChartState(TianfuLiveChartState? next) {
-    if (next == null) return;
-    if (_liveChartState == null) {
-      _liveChartState = next;
-    } else {
-      _liveChartState = _liveChartState!.mergeWith(next);
+  void _syncTraceSteps(TianfuHarnessTrace? trace) {
+    if (trace == null) return;
+    if (trace.chartSteps.isNotEmpty) {
+      final wasAtTail =
+          _chartSteps.isEmpty || _activeChartStepIndex >= _chartSteps.length - 1;
+      _chartSteps = List<ChartStepSnapshot>.from(trace.chartSteps);
+      if (AppSettings.instance.autoFollowChart || wasAtTail) {
+        _activeChartStepIndex = _chartSteps.length - 1;
+      } else {
+        _activeChartStepIndex =
+            _activeChartStepIndex.clamp(0, _chartSteps.length - 1);
+      }
+      _liveChartState = _chartSteps[_activeChartStepIndex].liveState;
+    } else if (trace.liveChartState != null) {
+      _liveChartState = _liveChartState == null
+          ? trace.liveChartState
+          : _liveChartState!.mergeWith(trace.liveChartState);
     }
     _notifyChartUi();
   }
 
-  /// 手动切换原局 / 指定流年（实时刷新八字 6 列与紫微大限流年叠宫）。
+  void _jumpToStepIndex(int oneBasedStep) {
+    if (_chartSteps.isEmpty) return;
+    final idx = (oneBasedStep - 1).clamp(0, _chartSteps.length - 1);
+    final st = _chartSteps[idx].liveState;
+    setState(() {
+      _activeChartStepIndex = idx;
+      _liveChartState = st;
+      _chartInitialTab = _tabFromPref(st.preferredTab);
+    });
+    _openChartDrawer(initialTab: _chartInitialTab);
+    _notifyChartUi();
+  }
+
+  int _tabFromPref(String pref) {
+    if (pref == 'ziwei') return 0;
+    if (pref == 'report') return 2;
+    return 1;
+  }
+
   void _onManualSelectYear(int? year) {
     final res = _activeResult;
     if (res == null) return;
@@ -192,13 +284,23 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     setState(() {
       _liveChartState = next;
+      _chartSteps = [
+        ..._chartSteps,
+        ChartStepSnapshot(
+          stepIndex: _chartSteps.length + 1,
+          categoryTag: 'BaZi Qimen',
+          title: year == null ? '切回原局' : '查看 $year 流年大运',
+          toolName: 'manual_year',
+          liveState: next,
+        ),
+      ];
+      _activeChartStepIndex = _chartSteps.length - 1;
     });
     _notifyChartUi();
   }
 
-  /// 手动一键以当前时刻重起实时奇门盘。
   void _onCastRealtimeQiMen() {
-    final now = DateTime.now();
+    final now = _customQimenTime ?? DateTime.now();
     final gender = _activeProfile?.gender ?? '';
     final qm = QiMenRuleEngine.buildChart(
       dateTime: now,
@@ -223,6 +325,17 @@ class _HomeScreenState extends State<HomeScreen> {
         inputs: {'gender': gender},
       );
       _liveChartState = next;
+      _chartSteps = [
+        ..._chartSteps,
+        ChartStepSnapshot(
+          stepIndex: _chartSteps.length + 1,
+          categoryTag: 'BaZi Qimen',
+          title: '即时起奇门局',
+          toolName: 'manual_qimen',
+          liveState: next,
+        ),
+      ];
+      _activeChartStepIndex = _chartSteps.length - 1;
     });
     _notifyChartUi();
   }
@@ -230,19 +343,24 @@ class _HomeScreenState extends State<HomeScreen> {
   void _startNewSession() {
     if (_streaming) _stopStreaming();
     setState(() {
+      _view = _HomeView.chat;
       _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
       _sessionTitle = '';
+      _sessionFavorite = false;
       _messages.clear();
       _streamingText = '';
       _streamingReasoning = '';
       _streamingStatus = '';
       _streamingTrace = null;
       _error = null;
+      _showChartPane = false;
       if (_activeProfile != null) {
         _rebuildBaseChartForProfile(_activeProfile!);
       } else {
         _activeResult = null;
         _liveChartState = null;
+        _chartSteps = [];
+        _activeChartStepIndex = 0;
       }
     });
     _notifyChartUi();
@@ -253,16 +371,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _activeProfile = p;
-      if (_messages.isEmpty) {
-        _rebuildBaseChartForProfile(p);
-      } else {
-        // 切换命主档案时自动开启新会话，避免串盘
-        _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
-        _sessionTitle = '';
-        _messages.clear();
-        _error = null;
-        _rebuildBaseChartForProfile(p);
-      }
+      _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
+      _sessionTitle = '';
+      _sessionFavorite = false;
+      _messages.clear();
+      _error = null;
+      _rebuildBaseChartForProfile(p);
     });
     _notifyChartUi();
   }
@@ -285,32 +399,43 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    // 恢复主工作台会话 + 实时动态命盘状态
     final visibleMsgs =
         rec.messages.where((m) => m.role != 'system').toList();
+
+    // 汇集所有消息中保存的盘面快照帧
+    final restoredSteps = <ChartStepSnapshot>[];
     TianfuLiveChartState? restoredLive;
-    final rawLive = rec.result.extras['liveState'];
-    if (rawLive is Map) {
-      restoredLive = TianfuLiveChartState.fromJson(
-        Map<String, dynamic>.from(rawLive),
-      );
-    } else {
-      for (final m in visibleMsgs.reversed) {
-        final rawTr = m.tianfuTrace;
-        if (rawTr != null && rawTr['liveChartState'] is Map) {
-          restoredLive = TianfuLiveChartState.fromJson(
-            Map<String, dynamic>.from(rawTr['liveChartState'] as Map),
-          );
-          break;
-        }
+    for (final m in visibleMsgs) {
+      final tr = m.tianfuTrace;
+      if (tr == null) continue;
+      final parsed = TianfuHarnessTrace.fromJson(tr);
+      if (parsed.chartSteps.isNotEmpty) {
+        restoredSteps.addAll(parsed.chartSteps);
+      } else if (parsed.liveChartState != null) {
+        restoredLive = parsed.liveChartState;
       }
     }
-    if (restoredLive == null) {
-      final charts = TianfuDistilledBuilder.extractCharts(rec.result);
-      restoredLive = TianfuDistilledBuilder.buildLiveChartState(
-        baziExtras: charts.bazi,
-        ziweiExtras: charts.ziwei,
+    if (restoredLive == null && rec.result.extras['liveState'] is Map) {
+      restoredLive = TianfuLiveChartState.fromJson(
+        Map<String, dynamic>.from(rec.result.extras['liveState'] as Map),
       );
+    }
+    if (restoredSteps.isEmpty) {
+      final charts = TianfuDistilledBuilder.extractCharts(rec.result);
+      final st = restoredLive ??
+          TianfuDistilledBuilder.buildLiveChartState(
+            baziExtras: charts.bazi,
+            ziweiExtras: charts.ziwei,
+          );
+      restoredSteps.add(ChartStepSnapshot(
+        stepIndex: 1,
+        categoryTag: st.preferredTab == 'ziwei' ? 'Ziwei' : 'BaZi Qimen',
+        title: st.badgeLabel.isNotEmpty ? st.badgeLabel : '命盘快照',
+        liveState: st,
+      ));
+      restoredLive = st;
+    } else {
+      restoredLive = restoredSteps.last.liveState;
     }
 
     final pid = rec.result.extras['profileId'] as String?;
@@ -325,15 +450,20 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     setState(() {
+      _view = _HomeView.chat;
       _sessionId = rec.id;
       _sessionTitle = rec.question;
+      _sessionFavorite = rec.favorite;
       _activeResult = rec.result;
+      _chartSteps = restoredSteps;
+      _activeChartStepIndex = restoredSteps.length - 1;
       _liveChartState = restoredLive;
       if (matchedProfile != null) _activeProfile = matchedProfile;
       _messages
         ..clear()
         ..addAll(visibleMsgs);
       _error = null;
+      _showChartPane = MediaQuery.of(context).size.width >= 1080;
     });
     _notifyChartUi();
     _scrollToBottom();
@@ -368,7 +498,8 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _saveCurrentSession() async {
+  Future<void> _saveCurrentSession({bool? forceFavorite}) async {
+    if (AppSettings.instance.privacyMode) return;
     if (!AppSettings.instance.saveHistory) return;
     if (_activeResult == null || _messages.isEmpty) return;
 
@@ -405,8 +536,24 @@ class _HomeScreenState extends State<HomeScreen> {
       question: firstQ,
       result: resultToSave,
       messages: List<ChatMessage>.from(_messages),
+      favorite: forceFavorite ?? _sessionFavorite,
     );
     await HistoryStore.append(rec);
+    await _reloadHistory();
+  }
+
+  Future<void> _toggleSessionFavorite([ReadingRecord? target]) async {
+    if (target == null) {
+      final next = !_sessionFavorite;
+      setState(() => _sessionFavorite = next);
+      await _saveCurrentSession(forceFavorite: next);
+      return;
+    }
+    final next = target.copyWith(favorite: !target.favorite);
+    await HistoryStore.append(next);
+    if (target.id == _sessionId) {
+      setState(() => _sessionFavorite = next.favorite);
+    }
     await _reloadHistory();
   }
 
@@ -416,6 +563,39 @@ class _HomeScreenState extends State<HomeScreen> {
       _startNewSession();
     }
     await _reloadHistory();
+  }
+
+  Future<void> _maybeAutoSaveMemory({
+    required String question,
+    required String content,
+    TianfuHarnessTrace? trace,
+  }) async {
+    if (AppSettings.instance.privacyMode ||
+        !AppSettings.instance.timelineAutoSave) {
+      return;
+    }
+    final pid = _activeProfile?.id ?? '__default__';
+    final parsed = TianfuReportParser.parse(
+      turnLabel: '',
+      question: question,
+      content: content,
+    );
+    if (parsed.mainJudgments.isEmpty) return;
+    final top = parsed.mainJudgments.first;
+    final yr = (trace?.extractedYears.isNotEmpty ?? false)
+        ? trace!.extractedYears.first
+        : DateTime.now().year;
+    final dateLabel = (trace?.extractedYears.isNotEmpty ?? false)
+        ? '${trace!.extractedYears.first}年'
+        : DateFormat('yyyy-MM-dd').format(DateTime.now());
+    await MemoryStore.save(MemoryEvent(
+      profileId: pid,
+      dateLabel: dateLabel,
+      year: yr,
+      title: question.length > 24 ? '${question.substring(0, 24)}…' : question,
+      detail: top.headline,
+      source: 'prediction',
+    ));
   }
 
   List<TianfuReportEntry> _buildReportEntries() {
@@ -474,21 +654,10 @@ class _HomeScreenState extends State<HomeScreen> {
     await _reloadHistory();
   }
 
-  Future<void> _openProfilesManager() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const ProfilesScreen()),
-    );
-    await _reloadProfiles();
-  }
-
-  Future<void> _openFullHistory() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const HistoryScreen()),
-    );
-    await _reloadHistory();
-  }
-
-  Future<BirthProfile?> _showQuickProfileSheet({BirthProfile? initial}) async {
+  Future<BirthProfile?> _showQuickProfileSheet({
+    bool createOnly = false,
+    bool switchActive = true,
+  }) async {
     final created = await showModalBottomSheet<BirthProfile>(
       context: context,
       isScrollControlled: true,
@@ -496,28 +665,44 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (ctx) => _QuickProfileSheet(
         profiles: _profiles,
         activeProfile: _activeProfile,
-        initialEdit: initial,
+        createOnly: createOnly,
         onPickExisting: (p) => Navigator.of(ctx).pop(p),
       ),
     );
     if (created != null) {
       await ProfileStore.save(created);
       await _reloadProfiles();
-      await _selectProfile(created);
+      if (switchActive) await _selectProfile(created);
     }
     return created;
   }
 
-  void _openChartModal({int? initialTab, TianfuLiveChartState? focusState}) {
-    if (focusState != null) {
-      setState(() => _liveChartState = focusState);
-    }
+  Future<void> _openCompatibility() async {
+    final picked = await showCompatibilityDialog(
+      context: context,
+      allProfiles: _profiles,
+      activeProfile: _activeProfile,
+      currentPartner: _partner,
+      onCreateNewProfile: () =>
+          _showQuickProfileSheet(createOnly: true, switchActive: false),
+    );
+    if (!mounted) return;
+    if (picked == null) return;
+    setState(() {
+      if (picked.name == '__CLEAR__') {
+        _partner = null;
+      } else {
+        _partner = picked;
+        _scenario = TianfuScenario.oneOnOne;
+      }
+    });
+  }
+
+  void _openChartDrawer({int? initialTab}) {
     final width = MediaQuery.of(context).size.width;
-    if (width >= 880) {
-      setState(() {
-        _showChartPane = true;
-        if (initialTab != null) _chartInitialTab = initialTab;
-      });
+    if (initialTab != null) _chartInitialTab = initialTab;
+    if (width >= 1080) {
+      setState(() => _showChartPane = true);
       return;
     }
 
@@ -525,32 +710,40 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           _modalSheetSetState = setSheetState;
+          final pal = TianfuPalette.of(ctx);
           return SizedBox(
-            height: MediaQuery.of(ctx).size.height * 0.90,
+            height: MediaQuery.of(ctx).size.height * 0.92,
             child: TianfuTriChartWidget(
               extras: _activeResult?.extras ?? const {},
-              accent: _kBrandAccent,
+              accent: pal.brandAmber,
               liveState: _liveChartState,
               reportEntries: _buildReportEntries(),
+              steps: _chartSteps,
+              activeStepIndex: _activeChartStepIndex,
+              autoFollowChart: AppSettings.instance.autoFollowChart,
               isModalSheet: true,
-              initialTab: initialTab ?? _chartInitialTab,
+              initialTab: _chartInitialTab,
               onClose: () => Navigator.of(ctx).pop(),
+              onStepChanged: (idx) {
+                setState(() {
+                  _activeChartStepIndex = idx;
+                  if (idx >= 0 && idx < _chartSteps.length) {
+                    _liveChartState = _chartSteps[idx].liveState;
+                  }
+                });
+                setSheetState(() {});
+              },
               onSelectYear: _onManualSelectYear,
               onCastRealtimeQiMen: _onCastRealtimeQiMen,
             ),
           );
         },
       ),
-    ).whenComplete(() {
-      _modalSheetSetState = null;
-    });
+    ).whenComplete(() => _modalSheetSetState = null);
   }
 
   Future<void> _stopStreaming() async {
@@ -607,11 +800,17 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    // 判断是否为纯即时奇门问事（无生辰也可直接起即时盘）
+    if (_scenario == TianfuScenario.oneOnOne && _partner == null) {
+      await _openCompatibility();
+      if (_partner == null) return;
+    }
+
     final intent = RulePruner.extractQueryIntent(text);
+    final isQiMen = _scenario == TianfuScenario.recentDecisions ||
+        intent.isRealtimeQiMenDecision;
     if (_activeResult == null) {
-      if (intent.isRealtimeQiMenDecision) {
-        final qmRes = QiMenEngine().perform(
+      if (isQiMen) {
+        _activeResult = QiMenEngine().perform(
           variantKey: 'oracle',
           inputs: {
             'question': text,
@@ -619,11 +818,7 @@ class _HomeScreenState extends State<HomeScreen> {
               'gender': _activeProfile!.gender!,
           },
         );
-        setState(() {
-          _activeResult = qmRes;
-        });
       } else {
-        // 没有生辰档案且询问八字/紫微/流年，引导快速建档
         final picked = await _showQuickProfileSheet();
         if (picked == null || _activeResult == null) return;
       }
@@ -631,17 +826,25 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (presetText == null) _inputCtl.clear();
     if (_sessionTitle.isEmpty) _sessionTitle = text;
+    if (_view != _HomeView.chat) setState(() => _view = _HomeView.chat);
 
+    final memCtx = AppSettings.instance.privacyMode
+        ? ''
+        : await MemoryStore.buildPromptContext(_activeProfile?.id);
     final customActive = PromptStore.instance.activeFor('tianfu');
-    if (_mode == TianfuInferenceMode.harness) {
+    final mode = AppSettings.instance.tianfuMode;
+
+    if (mode == TianfuInferenceMode.harness) {
       await _runHarnessTurn(
         question: text,
         customSystemPromptOverride: customActive?.body,
+        memoryContext: memCtx,
       );
     } else {
       await _runDistilledTurn(
         question: text,
         customSystemPromptOverride: customActive?.body,
+        memoryContext: memCtx,
       );
     }
   }
@@ -649,6 +852,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _runHarnessTurn({
     required String question,
     String? customSystemPromptOverride,
+    String? memoryContext,
   }) async {
     final liveStreaming = AppSettings.instance.streaming;
     final priorConv = <Map<String, String>>[
@@ -662,11 +866,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
-      _streamingStatus = priorConv.isEmpty
-          ? '正在排盘并启动分阶段推演…'
-          : '正在承接前序命盘并动态推演…';
+      _streamingStatus = '正在启动隔离多波次推演…';
       _streamingTrace = null;
       _error = null;
+      if (AppSettings.instance.autoFollowChart &&
+          MediaQuery.of(context).size.width >= 1080) {
+        _showChartPane = true;
+      }
     });
     _scrollToBottom();
 
@@ -683,6 +889,13 @@ class _HomeScreenState extends State<HomeScreen> {
         question: question,
         customSystemPromptOverride: customSystemPromptOverride,
         priorConversation: priorConv,
+        referenceDateTime: _customQimenTime,
+        reasoningDepth: AppSettings.instance.reasoningDepth,
+        scenario: _scenario,
+        partner: _partner,
+        memoryContext: memoryContext,
+        proactiveQuestions: AppSettings.instance.proactiveQuestions,
+        qimenLocationCity: AppSettings.instance.qimenCity,
       );
       _activeSub = stream.listen(
         (ev) {
@@ -694,7 +907,7 @@ class _HomeScreenState extends State<HomeScreen> {
               latestTrace = ev.trace;
               setState(() {
                 _streamingTrace = ev.trace;
-                _mergeLiveChartState(ev.trace?.liveChartState);
+                _syncTraceSteps(ev.trace);
               });
             case TianfuEventKind.resetDraft:
               contentBuf.clear();
@@ -725,10 +938,11 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       await completer.future;
       if (!mounted || !_streaming) return;
+      final finalContent = contentBuf.toString();
       setState(() {
         _messages.add(ChatMessage(
           role: 'assistant',
-          content: contentBuf.toString(),
+          content: finalContent,
           reasoning: reasoningBuf.toString(),
           tianfuTrace: latestTrace?.toJson(),
         ));
@@ -741,6 +955,11 @@ class _HomeScreenState extends State<HomeScreen> {
       _notifyChartUi();
       _scrollToBottom();
       await _saveCurrentSession();
+      await _maybeAutoSaveMemory(
+        question: question,
+        content: finalContent,
+        trace: latestTrace,
+      );
     } catch (e) {
       if (!mounted) return;
       final partial = contentBuf.toString();
@@ -772,12 +991,17 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _runDistilledTurn({
     required String question,
     String? customSystemPromptOverride,
+    String? memoryContext,
   }) async {
     final liveStreaming = AppSettings.instance.streaming;
     final bundle = TianfuDistilledBuilder.build(
       result: _activeResult!,
       question: question,
       customSystemPromptOverride: customSystemPromptOverride,
+      memoryContext: memoryContext,
+      partner: _partner,
+      scenario: _scenario,
+      referenceDateTime: _customQimenTime,
     );
 
     final apiMessages = <Map<String, String>>[
@@ -790,11 +1014,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _messages.add(ChatMessage(role: 'user', content: question));
-      _mergeLiveChartState(bundle.trace.liveChartState);
+      _syncTraceSteps(bundle.trace);
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
-      _streamingStatus = '正在进行规则剪枝与三式极速合参…';
+      _streamingStatus = '正在执行极速规则剪枝合参…';
       _streamingTrace = bundle.trace;
       _error = null;
     });
@@ -802,10 +1026,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final contentBuf = StringBuffer();
     final reasoningBuf = StringBuffer();
+    await LlmStreamService.start();
     final completer = Completer<void>();
-
     try {
-      final stream = LLMClient.streamChat(_config, apiMessages);
+      final stream = LLMClient.streamChat(
+        _config,
+        apiMessages,
+        reasoningEffortOverride: AppSettings.instance.reasoningDepth == 'low'
+            ? ReasoningEffort.low
+            : _config.reasoningEffort,
+      );
       _activeSub = stream.listen(
         (chunk) {
           if (!mounted) return;
@@ -832,10 +1062,11 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       await completer.future;
       if (!mounted || !_streaming) return;
+      final finalContent = contentBuf.toString();
       setState(() {
         _messages.add(ChatMessage(
           role: 'assistant',
-          content: contentBuf.toString(),
+          content: finalContent,
           reasoning: reasoningBuf.toString(),
           tianfuTrace: bundle.trace.toJson(),
         ));
@@ -845,23 +1076,16 @@ class _HomeScreenState extends State<HomeScreen> {
         _streamingStatus = '';
         _streamingTrace = null;
       });
-      _notifyChartUi();
       _scrollToBottom();
       await _saveCurrentSession();
+      await _maybeAutoSaveMemory(
+        question: question,
+        content: finalContent,
+        trace: bundle.trace,
+      );
     } catch (e) {
       if (!mounted) return;
-      final partial = contentBuf.toString();
-      final partialReasoning = reasoningBuf.toString();
       setState(() {
-        if (partial.isNotEmpty || partialReasoning.isNotEmpty) {
-          _messages.add(ChatMessage(
-            role: 'assistant',
-            content: partial,
-            reasoning: partialReasoning,
-            interrupted: true,
-            tianfuTrace: bundle.trace.toJson(),
-          ));
-        }
         _streaming = false;
         _streamingText = '';
         _streamingReasoning = '';
@@ -869,543 +1093,390 @@ class _HomeScreenState extends State<HomeScreen> {
         _streamingTrace = null;
         _error = e.toString();
       });
-      await _saveCurrentSession();
     } finally {
       _activeSub = null;
+      await LlmStreamService.stop();
     }
-  }
-
-  Future<void> _continueInterrupted() async {
-    if (_streaming || _messages.isEmpty) return;
-    final last = _messages.last;
-    if (last.role != 'assistant' || !last.interrupted) return;
-    await _runDistilledTurn(question: '请接着上面中断的地方继续写完，不要重复已输出内容。');
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollCtl.hasClients) return;
       _scrollCtl.animateTo(
-        _scrollCtl.position.maxScrollExtent + 120,
+        _scrollCtl.position.maxScrollExtent,
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
     });
   }
 
-  String _profilePillLabel() {
-    final p = _activeProfile;
-    if (p == null) return '新建命主档案';
-    final bazi = _activeResult?.extras['bazi'] as Map?;
-    final pillars = bazi?['pillars'] as Map?;
-    if (pillars != null) {
-      return '${p.name} · ${pillars['year']} ${pillars['month']} ${pillars['day']} ${pillars['hour']}';
-    }
-    return '${p.name}${p.birthDate != null ? ' · ${p.birthDate}' : ''}';
-  }
-
-  String _liveBarSummary() {
-    final live = _liveChartState;
-    if (live == null) {
-      return _activeProfile != null
-          ? '已就绪 · 点击展开紫微 / 八字奇门 / 分析报告'
-          : '未选档案 · 可建档或直接即时起奇门';
-    }
-    final parts = <String>[];
-    if (live.activeYear != null && live.activeLiuNianGz != null) {
-      parts.add('${live.activeYear} ${live.activeLiuNianGz}流年');
-      if (live.activeDaYunGz != null) parts.add('${live.activeDaYunGz}大运');
-    } else if (live.badgeLabel.isNotEmpty) {
-      parts.add(live.badgeLabel);
-    }
-    if (live.liveQiMenChart != null) {
-      parts.add('实时奇门 ${live.liveQiMenChart!['dunLabel'] ?? ''}');
-    }
-    final repCount = _buildReportEntries().length;
-    if (repCount > 0) parts.add('$repCount 份报告');
-    return parts.join(' · ');
-  }
+  // ============================== 构建界面 ==============================
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final pal = TianfuPalette.of(context);
     final width = MediaQuery.of(context).size.width;
-    final isWide = width >= 880;
-    final isExtraWide = width >= 1220;
+    final showDesktopSidebar = width >= 900;
+    final showDesktopChart =
+        width >= 1080 && _showChartPane && _view == _HomeView.chat;
 
     return Scaffold(
       key: _scaffoldKey,
-      drawer: isExtraWide ? null : Drawer(child: _buildSidebarContent(theme, isDrawer: true)),
-      appBar: _buildAppBar(theme, isWide: isWide, isExtraWide: isExtraWide),
+      backgroundColor: pal.screen,
+      drawer: showDesktopSidebar
+          ? null
+          : Drawer(
+              backgroundColor: pal.sidebar,
+              width: 268,
+              child: SafeArea(child: _buildSidebar(pal, isDrawer: true)),
+            ),
       body: SafeArea(
         child: Row(
           children: [
-            if (isExtraWide && _showSidebar) ...[
-              SizedBox(
-                width: 264,
-                child: _buildSidebarContent(theme, isDrawer: false),
+            if (showDesktopSidebar && _showSidebar)
+              Container(
+                width: 260,
+                decoration: BoxDecoration(
+                  color: pal.sidebar,
+                  border: Border(
+                    right: BorderSide(color: pal.borderSubtle, width: 0.8),
+                  ),
+                ),
+                child: _buildSidebar(pal, isDrawer: false),
               ),
-              VerticalDivider(
-                width: 1,
-                color: theme.dividerColor.withValues(alpha: 0.45),
-              ),
-            ],
             Expanded(
               child: Column(
                 children: [
-                  if (!_config.isReady) _buildUnconfiguredStrip(theme),
-                  if (!isWide) _buildMobileLiveChartBar(theme),
+                  _buildTopBar(pal, showDesktopSidebar, showDesktopChart),
                   Expanded(
-                    child: _messages.isEmpty && !_streaming
-                        ? _buildWelcomePane(theme, isWide: isWide)
-                        : _buildChatList(theme),
+                    child: switch (_view) {
+                      _HomeView.memory => TianfuMemoryView(
+                          profile: _activeProfile,
+                          onGoChat: () => setState(() => _view = _HomeView.chat),
+                        ),
+                      _HomeView.focus => TianfuFocusView(
+                          profile: _activeProfile,
+                          config: _config,
+                          onAskFollowUp: (q) {
+                            setState(() => _view = _HomeView.chat);
+                            _sendPrompt(q);
+                          },
+                        ),
+                      _HomeView.chat => _messages.isEmpty && !_streaming
+                          ? _buildWelcomeStage(pal, showDesktopChart)
+                          : _buildActiveChatStage(pal, showDesktopChart),
+                    },
                   ),
-                  if (_error != null) _buildErrorBar(theme),
-                  _buildComposer(theme),
                 ],
               ),
             ),
-            if (isWide && _showChartPane) ...[
-              VerticalDivider(
-                width: 1,
-                color: theme.dividerColor.withValues(alpha: 0.45),
-              ),
+            if (showDesktopChart)
               SizedBox(
-                width: width >= 1440 ? 480 : 428,
-                child: Container(
-                  color: theme.colorScheme.surface,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-                    child: TianfuTriChartWidget(
-                      extras: _activeResult?.extras ?? const {},
-                      accent: _kBrandAccent,
-                      liveState: _liveChartState,
-                      reportEntries: _buildReportEntries(),
-                      initialTab: _chartInitialTab,
-                      onSelectYear: _onManualSelectYear,
-                      onCastRealtimeQiMen: _onCastRealtimeQiMen,
-                    ),
-                  ),
+                width: 458,
+                child: TianfuTriChartWidget(
+                  extras: _activeResult?.extras ?? const {},
+                  accent: pal.brandAmber,
+                  liveState: _liveChartState,
+                  reportEntries: _buildReportEntries(),
+                  steps: _chartSteps,
+                  activeStepIndex: _activeChartStepIndex,
+                  autoFollowChart: AppSettings.instance.autoFollowChart,
+                  initialTab: _chartInitialTab,
+                  onClose: () => setState(() => _showChartPane = false),
+                  onStepChanged: (idx) {
+                    setState(() {
+                      _activeChartStepIndex = idx;
+                      if (idx >= 0 && idx < _chartSteps.length) {
+                        _liveChartState = _chartSteps[idx].liveState;
+                      }
+                    });
+                  },
+                  onSelectYear: _onManualSelectYear,
+                  onCastRealtimeQiMen: _onCastRealtimeQiMen,
                 ),
               ),
-            ],
           ],
         ),
       ),
     );
   }
 
-  PreferredSizeWidget _buildAppBar(
-    ThemeData theme, {
-    required bool isWide,
-    required bool isExtraWide,
-  }) {
-    return AppBar(
-      titleSpacing: 4,
-      leading: IconButton(
-        tooltip: isExtraWide ? '切换侧栏' : '历史与菜单',
-        icon: const Icon(Icons.menu_rounded),
-        onPressed: () {
-          if (isExtraWide) {
-            setState(() => _showSidebar = !_showSidebar);
-          } else {
-            _scaffoldKey.currentState?.openDrawer();
-          }
-        },
-      ),
-      title: Row(
-        children: [
-          Text(
-            S.t('app.title'),
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: InkWell(
-              onTap: _showQuickProfileSheet,
-              borderRadius: BorderRadius.circular(18),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: _kBrandAccent.withValues(alpha: 0.11),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: _kBrandAccent.withValues(alpha: 0.28),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _activeProfile != null
-                          ? Icons.person_outline_rounded
-                          : Icons.person_add_alt_1_outlined,
-                      size: 14,
-                      color: _kBrandAccent,
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        _profilePillLabel(),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _kBrandAccent,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 15,
-                      color: _kBrandAccent,
-                    ),
-                  ],
+  // ------------------------------ 左侧边栏 ------------------------------
+
+  Widget _buildSidebar(TianfuPalette pal, {required bool isDrawer}) {
+    final favorites = _history.where((h) => h.favorite).toList();
+    final recents = _history.take(30).toList();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 品牌顶行
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+          child: Row(
+            children: [
+              DivineNodeMark(size: 20, color: pal.foreground),
+              const SizedBox(width: 9),
+              Text(
+                'divine',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: pal.foreground,
+                  letterSpacing: 0.2,
                 ),
               ),
-            ),
+              const Spacer(),
+              IconButton(
+                tooltip: '收起侧边栏',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.view_sidebar_outlined,
+                  size: 18,
+                  color: pal.mutedForeground,
+                ),
+                onPressed: () {
+                  if (isDrawer) {
+                    Navigator.of(context).pop();
+                  } else {
+                    setState(() => _showSidebar = false);
+                  }
+                },
+              ),
+            ],
           ),
-        ],
-      ),
-      actions: [
-        if (isWide)
-          TextButton.icon(
-            onPressed: _openOtherDivinations,
-            icon: const Icon(Icons.grid_view_rounded, size: 17),
-            label: Text(S.t('home.other_divination')),
-          )
-        else
-          IconButton(
-            tooltip: S.t('home.other_divination'),
-            onPressed: _openOtherDivinations,
-            icon: const Icon(Icons.grid_view_rounded, size: 21),
-          ),
-        if (isWide)
-          IconButton(
-            tooltip: _showChartPane ? '收起实时命盘' : '展开实时命盘',
-            onPressed: () => setState(() => _showChartPane = !_showChartPane),
-            icon: Icon(
-              _showChartPane
-                  ? Icons.view_sidebar_rounded
-                  : Icons.view_sidebar_outlined,
-            ),
-          ),
-        IconButton(
-          tooltip: S.t('home.new_chat'),
-          onPressed: _startNewSession,
-          icon: const Icon(Icons.edit_square, size: 20),
         ),
-        IconButton(
-          tooltip: S.t('tip.settings'),
-          onPressed: _openSettings,
-          icon: const Icon(Icons.settings_outlined, size: 21),
+        // 当前命主切换项
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: _sidebarNavItem(
+            pal,
+            icon: Icons.person_outline_rounded,
+            label: _activeProfile?.name ?? '选择命主档案',
+            selected: false,
+            onTap: () {
+              if (isDrawer) Navigator.of(context).pop();
+              _showQuickProfileSheet();
+            },
+          ),
+        ),
+        const SizedBox(height: 2),
+        // 一级导航: 我的记忆 / 我的关注 / 新对话
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Column(
+            children: [
+              _sidebarNavItem(
+                pal,
+                icon: Icons.bookmark_border_rounded,
+                label: '我的记忆',
+                selected: _view == _HomeView.memory,
+                onTap: () {
+                  if (isDrawer) Navigator.of(context).pop();
+                  setState(() => _view = _HomeView.memory);
+                },
+              ),
+              _sidebarNavItem(
+                pal,
+                icon: Icons.calendar_today_outlined,
+                label: '我的关注',
+                selected: _view == _HomeView.focus,
+                onTap: () {
+                  if (isDrawer) Navigator.of(context).pop();
+                  setState(() => _view = _HomeView.focus);
+                },
+              ),
+              _sidebarNavItem(
+                pal,
+                icon: Icons.edit_square,
+                label: '新对话',
+                selected: _view == _HomeView.chat && _messages.isEmpty,
+                onTap: () {
+                  if (isDrawer) Navigator.of(context).pop();
+                  _startNewSession();
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        // 可滚动分组: 收藏 / 历史
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            children: [
+              _sectionToggle(
+                pal,
+                label: '收藏',
+                open: _favoritesOpen,
+                onTap: () => setState(() => _favoritesOpen = !_favoritesOpen),
+              ),
+              if (_favoritesOpen)
+                if (favorites.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Center(
+                      child: Text(
+                        '暂无收藏',
+                        style: TextStyle(fontSize: 12, color: pal.placeholder),
+                      ),
+                    ),
+                  )
+                else
+                  for (final rec in favorites)
+                    _historyItem(pal, rec, isDrawer: isDrawer),
+              const SizedBox(height: 8),
+              _sectionToggle(
+                pal,
+                label: '历史',
+                open: _historyOpen,
+                onTap: () => setState(() => _historyOpen = !_historyOpen),
+              ),
+              if (_historyOpen)
+                if (recents.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Center(
+                      child: Text(
+                        '暂无历史对话',
+                        style: TextStyle(fontSize: 12, color: pal.placeholder),
+                      ),
+                    ),
+                  )
+                else
+                  for (final rec in recents)
+                    _historyItem(pal, rec, isDrawer: isDrawer),
+              const SizedBox(height: 10),
+              Divider(height: 1, color: pal.borderSubtle),
+              const SizedBox(height: 6),
+              _sidebarNavItem(
+                pal,
+                icon: Icons.apps_rounded,
+                label: '其他占卜',
+                selected: false,
+                onTap: () {
+                  if (isDrawer) Navigator.of(context).pop();
+                  _openOtherDivinations();
+                },
+              ),
+            ],
+          ),
+        ),
+        // 底部工具栏: 主题切换 + 设置齿轮
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: pal.borderSubtle, width: 0.8),
+            ),
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: '设置',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.settings_outlined,
+                  size: 19,
+                  color: pal.mutedForeground,
+                ),
+                onPressed: () {
+                  if (isDrawer) Navigator.of(context).pop();
+                  _openSettings();
+                },
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: isDark ? '切换宣纸浅白' : '切换极简炭黑',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                  size: 18,
+                  color: pal.mutedForeground,
+                ),
+                onPressed: () => AppSettings.instance.setThemeMode(
+                  isDark ? AppThemeMode.light : AppThemeMode.dark,
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildSidebarContent(ThemeData theme, {required bool isDrawer}) {
-    final fmt = DateFormat('MM-dd HH:mm');
-    return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () {
-                      _startNewSession();
-                      if (isDrawer) Navigator.of(context).pop();
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _kBrandAccent,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                    ),
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: Text(S.t('home.new_chat')),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // 「其他占卜」独立卡片入口
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: InkWell(
-              onTap: () {
-                if (isDrawer) Navigator.of(context).pop();
-                _openOtherDivinations();
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: theme.colorScheme.outlineVariant
-                        .withValues(alpha: 0.5),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.grid_view_rounded,
-                      size: 18,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 9),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            S.t('home.other_divination'),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '是否 · 塔罗 · 六爻 · 梅花 · 占星等 15 种',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 11,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
-            child: Row(
-              children: [
-                Text(
-                  '历史对话',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${_history.length}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: _history.isEmpty
-                ? Center(
-                    child: Text(
-                      '还没有历史对话',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    itemCount: _history.length,
-                    itemBuilder: (ctx, i) {
-                      final rec = _history[i];
-                      final active = rec.id == _sessionId && _messages.isNotEmpty;
-                      final isOther =
-                          !kCoreUnifiedEngineIds.contains(rec.engineId);
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 3),
-                        child: ListTile(
-                          dense: true,
-                          selected: active,
-                          selectedTileColor:
-                              _kBrandAccent.withValues(alpha: 0.12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          title: Text(
-                            rec.question.isNotEmpty ? rec.question : rec.engineName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight:
-                                  active ? FontWeight.w700 : FontWeight.w500,
-                            ),
-                          ),
-                          subtitle: Text(
-                            '${isOther ? '${rec.engineName} · ' : ''}${fmt.format(rec.ts)}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline, size: 16),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => _deleteSession(rec),
-                          ),
-                          onTap: () {
-                            if (isDrawer) Navigator.of(context).pop();
-                            _openSessionRecord(rec);
-                          },
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          Divider(height: 1, color: theme.dividerColor.withValues(alpha: 0.45)),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                TextButton.icon(
-                  onPressed: () {
-                    if (isDrawer) Navigator.of(context).pop();
-                    _openProfilesManager();
-                  },
-                  icon: const Icon(Icons.contacts_outlined, size: 16),
-                  label: const Text('档案', style: TextStyle(fontSize: 12)),
-                ),
-                TextButton.icon(
-                  onPressed: () {
-                    if (isDrawer) Navigator.of(context).pop();
-                    _openFullHistory();
-                  },
-                  icon: const Icon(Icons.ios_share_outlined, size: 16),
-                  label: const Text('归档', style: TextStyle(fontSize: 12)),
-                ),
-                TextButton.icon(
-                  onPressed: () {
-                    if (isDrawer) Navigator.of(context).pop();
-                    _openSettings();
-                  },
-                  icon: const Icon(Icons.tune_rounded, size: 16),
-                  label: const Text('设置', style: TextStyle(fontSize: 12)),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUnconfiguredStrip(ThemeData theme) {
+  Widget _sidebarNavItem(
+    TianfuPalette pal, {
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
-      onTap: _openSettings,
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
       child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        color: theme.colorScheme.tertiaryContainer,
-        child: Row(
-          children: [
-            Icon(Icons.key_outlined,
-                size: 16, color: theme.colorScheme.onTertiaryContainer),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '尚未配置模型 API Key，点此前往设置（排盘可离线查看）',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.onTertiaryContainer,
-                ),
-              ),
-            ),
-            Icon(Icons.chevron_right,
-                size: 18, color: theme.colorScheme.onTertiaryContainer),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMobileLiveChartBar(ThemeData theme) {
-    return InkWell(
-      onTap: () => _openChartModal(),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        margin: const EdgeInsets.symmetric(vertical: 1.5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLow,
-          border: Border(
-            bottom: BorderSide(
-              color: theme.dividerColor.withValues(alpha: 0.45),
-            ),
-          ),
+          color: selected ? pal.hover : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: _activeResult != null
-                    ? Colors.green.shade600
-                    : Colors.amber.shade700,
-              ),
+            Icon(
+              icon,
+              size: 17,
+              color: selected ? pal.foreground : pal.mutedForeground,
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
-                _liveBarSummary(),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.onSurface,
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                  color: selected ? pal.foreground : pal.mutedForeground,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: _kBrandAccent.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(10),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionToggle(
+    TianfuPalette pal, {
+    required String label,
+    required bool open,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Row(
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: pal.placeholder,
+                fontWeight: FontWeight.w500,
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '实时命盘',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: _kBrandAccent,
-                    ),
-                  ),
-                  SizedBox(width: 2),
-                  Icon(Icons.open_in_full_rounded,
-                      size: 12, color: _kBrandAccent),
-                ],
-              ),
+            ),
+            const Spacer(),
+            Icon(
+              open
+                  ? Icons.keyboard_arrow_up_rounded
+                  : Icons.keyboard_arrow_down_rounded,
+              size: 15,
+              color: pal.placeholder,
             ),
           ],
         ),
@@ -1413,249 +1484,409 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildWelcomePane(ThemeData theme, {required bool isWide}) {
-    final nextYear = DateTime.now().year + 1;
-    final quickPrompts = <String>[
-      '看看我的八字',
-      '$nextYear年如何',
-      '这周想休假，休几天，什么时候休假合适',
-      '最近事业与财运走势怎么样',
-      '帮我看看感情与婚姻方向',
-    ];
-
-    final bazi = _activeResult?.extras['bazi'] as Map?;
-    final ziwei = _activeResult?.extras['ziwei'] as Map?;
-    final pillars = bazi?['pillars'] as Map?;
-    final bureau = (ziwei?['bureau'] as String?) ?? '';
-
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+  Widget _historyItem(
+    TianfuPalette pal,
+    ReadingRecord rec, {
+    required bool isDrawer,
+  }) {
+    final active = rec.id == _sessionId && _messages.isNotEmpty;
+    final hhmm = DateFormat('HH:mm').format(rec.ts);
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: () {
+        if (isDrawer) Navigator.of(context).pop();
+        _openSessionRecord(rec);
+      },
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 1),
+        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+        decoration: BoxDecoration(
+          color: active ? pal.hover : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Row(
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: _kBrandAccent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: const Icon(
-                    Icons.explore_outlined,
-                    size: 24,
-                    color: _kBrandAccent,
-                  ),
+            Expanded(
+              child: Text(
+                rec.question.isNotEmpty ? rec.question : rec.engineName,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: active ? pal.foreground : pal.foreground.withValues(alpha: 0.85),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              hhmm,
+              style: TextStyle(fontSize: 11, color: pal.placeholder),
+            ),
+            PopupMenuButton<String>(
+              padding: EdgeInsets.zero,
+              iconSize: 15,
+              icon: Icon(Icons.more_vert_rounded, color: pal.placeholder),
+              color: pal.surface,
+              onSelected: (v) {
+                if (v == 'fav') _toggleSessionFavorite(rec);
+                if (v == 'del') _deleteSession(rec);
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'fav',
+                  child: Text(rec.favorite ? '取消收藏' : '收藏会话'),
+                ),
+                const PopupMenuItem(value: 'del', child: Text('删除')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------ 顶部极简栏 ------------------------------
+
+  Widget _buildTopBar(
+    TianfuPalette pal,
+    bool showDesktopSidebar,
+    bool showDesktopChart,
+  ) {
+    final profileText = _activeProfile == null
+        ? '录入生辰档案'
+        : '${_activeProfile!.name}'
+            '${_activeProfile!.birthDate != null ? '  ${_activeProfile!.birthDate}' : ''}'
+            '${_activeProfile!.birthTime != null ? ' ${_activeProfile!.birthTime}' : ''}';
+
+    final connLabel = !_config.isReady
+        ? '未配置模型'
+        : (_config.isHomeOsProxy ? 'Proxy · 在线' : _config.model);
+
+    return Container(
+      height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          if (!showDesktopSidebar || !_showSidebar)
+            IconButton(
+              tooltip: '展开侧边栏',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                showDesktopSidebar
+                    ? Icons.view_sidebar_outlined
+                    : Icons.menu_rounded,
+                size: 20,
+                color: pal.mutedForeground,
+              ),
+              onPressed: () {
+                if (showDesktopSidebar) {
+                  setState(() => _showSidebar = true);
+                } else {
+                  _scaffoldKey.currentState?.openDrawer();
+                }
+              },
+            ),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _showQuickProfileSheet(),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      profileText,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: pal.foreground,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: pal.mutedForeground,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+          InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: _openSettings,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: pal.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: pal.borderSubtle),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _config.isReady
+                          ? const Color(0xFF22C55E)
+                          : pal.brandAmber,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 110),
+                    child: Text(
+                      connLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: pal.mutedForeground,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_view == _HomeView.chat && !showDesktopChart) ...[
+            const SizedBox(width: 6),
+            IconButton(
+              tooltip: '展开命盘',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Icons.grid_view_rounded,
+                size: 19,
+                color: pal.foreground,
+              ),
+              onPressed: () => _openChartDrawer(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------ 新对话欢迎态 ------------------------------
+
+  Widget _buildWelcomeStage(TianfuPalette pal, bool showDesktopChart) {
+    final sets = _scenarioPrompts[_scenario]!;
+    final currentExamples = sets[_promptSetIndex % sets.length];
+    final latestStep =
+        _chartSteps.isNotEmpty ? _chartSteps.last : null;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 660),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // 顶部「每日分析」胶囊横幅
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => setState(() => _view = _HomeView.focus),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: pal.surface,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: pal.borderSubtle),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      Icon(
+                        Icons.wb_sunny_outlined,
+                        size: 14,
+                        color: pal.brandAmber,
+                      ),
+                      const SizedBox(width: 7),
                       Text(
-                        'divine',
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.3,
+                        '每日分析',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: pal.foreground,
                         ),
                       ),
-                      Text(
-                        '八字 · 紫微钦天 · 实时奇门三式合参，对话随问随变盘',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '添加关注事件，获取每日干支行动指引',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: pal.mutedForeground,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 15,
+                        color: pal.mutedForeground,
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            // 命主档案状态卡
-            if (_activeProfile == null)
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: _kBrandAccent.withValues(alpha: 0.35),
+              ),
+              const SizedBox(height: 82),
+              // 品牌几何徽标 + 标语
+              DivineNodeMark(size: 38, color: pal.foreground),
+              const SizedBox(height: 14),
+              Text(
+                '知时、知势、知止',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w400,
+                  color: pal.foreground,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              const SizedBox(height: 28),
+              // 标志性复合输入框（顶贴缩略命盘条）
+              _buildCompositeComposer(
+                pal,
+                showMiniStrip: !showDesktopChart && _activeResult != null,
+                miniStripLabel: latestStep?.title ?? '命盘初始化完成',
+                miniStripCount: _chartSteps.length,
+                placeholder: _scenario == TianfuScenario.oneOnOne
+                    ? '先选择合盘对象，再描述你们的关系与近期处境'
+                    : '描述正在发生的事、时间节点与你在纠结的问题',
+              ),
+              const SizedBox(height: 18),
+              // 三大场景入口胶囊
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  _scenarioPill(
+                    pal,
+                    TianfuScenario.recentDecisions,
+                    Icons.event_note_outlined,
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '先建立一个命主档案，即可开启实时三盘联动',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '只需录入一次阳历生日、时辰与性别，后续问原局、流年大运或随时起奇门都将自动同步排盘。也可以不填生辰，直接发问即时起奇门。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _showQuickProfileSheet,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _kBrandAccent,
-                            foregroundColor: Colors.white,
-                          ),
-                          icon: const Icon(Icons.person_add_alt_1_outlined,
-                              size: 18),
-                          label: const Text('新建命主档案'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _onCastRealtimeQiMen,
-                          icon: const Icon(Icons.bolt_rounded, size: 18),
-                          label: const Text('直接即时起奇门'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              )
-            else
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: theme.colorScheme.outlineVariant
-                        .withValues(alpha: 0.55),
+                  _scenarioPill(
+                    pal,
+                    TianfuScenario.lifeTracking,
+                    Icons.timeline_rounded,
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+                  _scenarioPill(
+                    pal,
+                    TianfuScenario.oneOnOne,
+                    Icons.people_outline_rounded,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 22),
+              // 分类示例问题列表
+              for (final ex in currentExamples)
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _sendPrompt(ex.prompt),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          _activeProfile!.name,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                        SizedBox(
+                          width: 48,
+                          child: Text(
+                            ex.category,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: pal.foreground,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            _activeProfile!.summary(),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                            ex.prompt,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: pal.mutedForeground,
                             ),
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        TextButton(
-                          onPressed: _showQuickProfileSheet,
-                          child: const Text('切换', style: TextStyle(fontSize: 12)),
-                        ),
                       ],
                     ),
-                    if (pillars != null) ...[
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          _pillarChip('年', '${pillars['year']}'),
-                          _pillarChip('月', '${pillars['month']}'),
-                          _pillarChip('日', '${pillars['day']}'),
-                          _pillarChip('时', '${pillars['hour']}'),
-                          if (bureau.isNotEmpty)
-                            _pillarChip('紫微', bureau, accent: const Color(0xFF5C2E91)),
-                        ],
-                      ),
-                    ],
-                    if (!isWide) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => _openChartModal(initialTab: 0),
-                              icon: const Icon(Icons.auto_awesome_mosaic_outlined,
-                                  size: 16),
-                              label: const Text('紫微斗数'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () => _openChartModal(initialTab: 1),
-                              icon: const Icon(Icons.view_week_outlined, size: 16),
-                              label: const Text('八字奇门'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            const SizedBox(height: 20),
-            Text(
-              '直接发问，命盘会随问题实时变化',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final q in quickPrompts)
-                  ActionChip(
-                    label: Text(q, style: const TextStyle(fontSize: 12.5)),
-                    onPressed: () => _sendPrompt(q),
                   ),
-              ],
+                ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: pal.mutedForeground,
+                  textStyle: const TextStyle(fontSize: 12.5),
+                ),
+                onPressed: () =>
+                    setState(() => _promptSetIndex = _promptSetIndex + 1),
+                icon: const Icon(Icons.refresh_rounded, size: 15),
+                label: const Text('换一批问题'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _scenarioPill(
+    TianfuPalette pal,
+    TianfuScenario sc,
+    IconData icon,
+  ) {
+    final selected = _scenario == sc;
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: () => setState(() {
+        _scenario = sc;
+        _promptSetIndex = 0;
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? pal.primaryPillBg : pal.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: selected ? pal.primaryPillBg : pal.borderSubtle,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: selected ? pal.primaryPillFg : pal.mutedForeground,
             ),
-            const SizedBox(height: 20),
-            // 其他占卜轻量入口卡
-            InkWell(
-              onTap: _openOtherDivinations,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.grid_view_rounded,
-                        size: 18, color: theme.colorScheme.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '想用其他方式？点这里选「其他占卜」（是否占卜、塔罗、六爻、梅花、占星、解梦等 15 种）',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded,
-                        size: 18, color: theme.colorScheme.onSurfaceVariant),
-                  ],
-                ),
+            const SizedBox(width: 6),
+            Text(
+              sc.labelZh,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? pal.primaryPillFg : pal.foreground,
               ),
             ),
           ],
@@ -1664,385 +1895,563 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _pillarChip(String label, String val, {Color accent = _kBrandAccent}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        '$label $val',
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: accent,
-        ),
-      ),
-    );
-  }
+  // ------------------------------ 对话进行态 ------------------------------
 
-  Widget _buildChatList(ThemeData theme) {
-    final total = _messages.length + (_streaming ? 1 : 0);
-    return ListView.builder(
-      controller: _scrollCtl,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-      itemCount: total,
-      itemBuilder: (ctx, i) {
-        if (i < _messages.length) {
-          return _buildMessageItem(theme, _messages[i], i == _messages.length - 1);
-        }
-        return _buildStreamingItem(theme);
-      },
-    );
-  }
+  Widget _buildActiveChatStage(TianfuPalette pal, bool showDesktopChart) {
+    final latestStep =
+        _chartSteps.isNotEmpty ? _chartSteps.last : null;
+    final userCount = _messages.where((m) => m.role == 'user').length;
 
-  Widget _buildMessageItem(ThemeData theme, ChatMessage m, bool isLast) {
-    final isUser = m.role == 'user';
-    if (isUser) {
-      return Align(
-        alignment: Alignment.centerRight,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 560),
-          margin: const EdgeInsets.only(bottom: 14, left: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: _kBrandAccent.withValues(alpha: 0.13),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: _kBrandAccent.withValues(alpha: 0.3)),
+    return Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              ListView(
+                controller: _scrollCtl,
+                padding: const EdgeInsets.fromLTRB(20, 12, 28, 24),
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < _messages.length; i++)
+                            _buildMessageBlock(
+                              pal,
+                              _messages[i],
+                              isLast: i == _messages.length - 1 && !_streaming,
+                            ),
+                          if (_streaming) _buildStreamingBlock(pal),
+                          if (_error != null)
+                            Container(
+                              margin: const EdgeInsets.only(top: 10),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEF4444)
+                                    .withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFFEF4444)
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Text(
+                                _error!,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFFFCA5A5),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // 右缘极简轮次 Minimap 指示条
+              if (userCount > 1)
+                Positioned(
+                  right: 10,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < userCount && i < 12; i++)
+                          Container(
+                            width: i == userCount - 1 ? 14 : 9,
+                            height: 2,
+                            margin: const EdgeInsets.symmetric(vertical: 4),
+                            decoration: BoxDecoration(
+                              color: i == userCount - 1
+                                  ? pal.foreground
+                                  : pal.placeholder,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
-          child: SelectableText(
-            m.content,
-            style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+        ),
+        // 底部复合输入区
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: _buildCompositeComposer(
+                pal,
+                showMiniStrip: !showDesktopChart && _activeResult != null,
+                miniStripLabel: latestStep?.title ?? '命盘已就绪',
+                miniStripCount: _chartSteps.length,
+                placeholder: '继续追问，或记录一件正在发生的事…',
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            '内容由 AI 基于传统命理计算模型生成，仅供参考，请理性判断',
+            style: TextStyle(fontSize: 10.5, color: pal.placeholder),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMessageBlock(
+    TianfuPalette pal,
+    ChatMessage msg, {
+    required bool isLast,
+  }) {
+    if (msg.role == 'user') {
+      return Padding(
+        padding: const EdgeInsets.only(top: 16, bottom: 10),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+              decoration: BoxDecoration(
+                color: pal.userBubbleBg,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: SelectableText(
+                msg.content,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  color: pal.foreground,
+                  height: 1.5,
+                ),
+              ),
+            ),
           ),
         ),
       );
     }
 
-    TianfuHarnessTrace? trace;
-    if (m.tianfuTrace != null) {
-      trace = TianfuHarnessTrace.fromJson(m.tianfuTrace!);
-    }
+    final trace = msg.tianfuTrace != null
+        ? TianfuHarnessTrace.fromJson(msg.tianfuTrace!)
+        : null;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 18),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (trace != null)
             TianfuTracePanel(
               trace: trace,
-              accent: _kBrandAccent,
-              initialExpanded: false,
+              accent: pal.brandAmber,
+              onTapStep: _jumpToStepIndex,
             ),
-          if (m.reasoning.isNotEmpty && (trace == null || trace.stages.isEmpty))
-            _ReasoningAccordion(text: m.reasoning),
-          if (m.content.isNotEmpty)
+          _StructuredReplyText(text: msg.content),
+          if (msg.interrupted)
             Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: _FormattedAnswer(text: m.content),
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '（输出已中断）',
+                style: TextStyle(fontSize: 11.5, color: pal.brandAmber),
+              ),
             ),
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
+          // 轻操作栏
+          Row(
             children: [
-              if (trace?.liveChartState != null)
-                InkWell(
-                  onTap: () => _openChartModal(
-                    initialTab: 1,
-                    focusState: trace!.liveChartState,
-                  ),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _kBrandAccent.withValues(alpha: 0.10),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.view_week_outlined,
-                            size: 13, color: _kBrandAccent),
-                        const SizedBox(width: 4),
-                        Text(
-                          '查看本轮命盘 · ${trace!.liveChartState!.badgeLabel}',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: _kBrandAccent,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              InkWell(
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: m.content));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('已复制解读内容'),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                },
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+              _miniActionIcon(
+                pal,
+                Icons.copy_rounded,
+                '复制',
+                () => Clipboard.setData(ClipboardData(text: msg.content)),
+              ),
+              _miniActionIcon(
+                pal,
+                _sessionFavorite ? Icons.star_rounded : Icons.star_border_rounded,
+                _sessionFavorite ? '取消收藏' : '收藏',
+                () => _toggleSessionFavorite(),
+                color: _sessionFavorite ? pal.brandAmber : null,
+              ),
+              _miniActionIcon(
+                pal,
+                Icons.analytics_outlined,
+                '分析报告',
+                () => _openChartDrawer(initialTab: 2),
+              ),
+            ],
+          ),
+          // 推荐追问
+          if (isLast && trace != null && trace.followUpSuggestions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      Icon(Icons.copy_outlined,
-                          size: 14, color: theme.colorScheme.onSurfaceVariant),
-                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 13.5,
+                        color: pal.mutedForeground,
+                      ),
+                      const SizedBox(width: 5),
                       Text(
-                        '复制',
+                        '推荐追问',
                         style: TextStyle(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 12.5,
+                          color: pal.mutedForeground,
                         ),
                       ),
                     ],
                   ),
-                ),
+                  const SizedBox(height: 6),
+                  for (final s in trace.followUpSuggestions)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _sendPrompt(s),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: pal.borderSubtle,
+                              width: 0.7,
+                            ),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                s,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: pal.foreground,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              Icons.north_east_rounded,
+                              size: 14,
+                              color: pal.placeholder,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
               ),
-              if (m.interrupted && isLast && !_streaming)
-                TextButton.icon(
-                  onPressed: _continueInterrupted,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                  label: const Text('继续生成', style: TextStyle(fontSize: 12)),
-                ),
-            ],
-          ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildStreamingItem(ThemeData theme) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 18),
+  Widget _buildStreamingBlock(TianfuPalette pal) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_streamingTrace != null)
             TianfuTracePanel(
               trace: _streamingTrace!,
-              accent: _kBrandAccent,
-              initialExpanded: _streamingText.isEmpty,
-              live: _streamingText.isEmpty,
+              accent: pal.brandAmber,
+              live: true,
+              initialExpanded: true,
+              onTapStep: _jumpToStepIndex,
             )
-          else if (_streamingStatus.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest
-                    .withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(10),
-              ),
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
+                  SizedBox(
+                    width: 13,
+                    height: 13,
                     child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: _kBrandAccent,
+                      strokeWidth: 1.6,
+                      color: pal.mutedForeground,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      _streamingStatus,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                  Text(
+                    _streamingStatus.isNotEmpty ? _streamingStatus : '推演中…',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: pal.mutedForeground,
                     ),
                   ),
                 ],
               ),
             ),
-          if (_streamingReasoning.isNotEmpty &&
-              (_streamingTrace == null || _streamingTrace!.stages.isEmpty))
-            _ReasoningAccordion(
-              text: _streamingReasoning,
-              initialExpanded: _streamingText.isEmpty,
-            ),
           if (_streamingText.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: _FormattedAnswer(text: _streamingText),
-            ),
+            _StructuredReplyText(text: _streamingText),
         ],
       ),
     );
   }
 
-  Widget _buildErrorBar(ThemeData theme) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      color: theme.colorScheme.errorContainer,
-      child: Row(
-        children: [
-          Icon(Icons.error_outline,
-              size: 16, color: theme.colorScheme.onErrorContainer),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _error!,
-              style: TextStyle(
-                fontSize: 12,
-                color: theme.colorScheme.onErrorContainer,
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.close,
-                size: 16, color: theme.colorScheme.onErrorContainer),
-            onPressed: () => setState(() => _error = null),
-          ),
-        ],
-      ),
+  Widget _miniActionIcon(
+    TianfuPalette pal,
+    IconData icon,
+    String tooltip,
+    VoidCallback onTap, {
+    Color? color,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      iconSize: 16,
+      color: color ?? pal.mutedForeground,
+      icon: Icon(icon),
+      onPressed: onTap,
     );
   }
 
-  Widget _buildComposer(ThemeData theme) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.45)),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 顶部精简模式切换条（深度推演 / 极速合参）
-          Row(
+  // ------------------------------ 复合输入框 ------------------------------
+
+  Widget _buildCompositeComposer(
+    TianfuPalette pal, {
+    required bool showMiniStrip,
+    required String miniStripLabel,
+    required int miniStripCount,
+    required String placeholder,
+  }) {
+    final settings = AppSettings.instance;
+    final isPro = settings.tianfuMode == TianfuInferenceMode.harness;
+    final depthLabel = switch (settings.reasoningDepth) {
+      'low' => '轻度',
+      'high' => '深度',
+      _ => '标准',
+    };
+    final showPartnerPill =
+        _scenario == TianfuScenario.oneOnOne || _partner != null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showMiniStrip)
+          TianfuMiniChartStrip(
+            label: miniStripLabel,
+            stepCount: miniStripCount,
+            onTap: () => _openChartDrawer(),
+          ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+          decoration: BoxDecoration(
+            color: pal.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: pal.border, width: 0.9),
+          ),
+          child: Column(
             children: [
-              _modeToggleChip(theme, TianfuInferenceMode.harness),
-              const SizedBox(width: 6),
-              _modeToggleChip(theme, TianfuInferenceMode.distilled),
-              const Spacer(),
-              if (_config.isHomeOsProxy)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
+              TextField(
+                controller: _inputCtl,
+                focusNode: _inputFocus,
+                minLines: 2,
+                maxLines: 5,
+                style: TextStyle(fontSize: 14.5, color: pal.foreground),
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 2,
                   ),
-                  child: Text(
-                    'HomeOS 内置模型',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.green.shade700,
+                  hintText: placeholder,
+                  hintStyle: TextStyle(
+                    fontSize: 14,
+                    color: pal.placeholder,
+                  ),
+                ),
+                onSubmitted: (_) => _sendPrompt(),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  // 高级设置滑块按钮
+                  IconButton(
+                    tooltip: '高级设置',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    color: (_customQimenTime != null ||
+                            (settings.qimenCity ?? '').isNotEmpty)
+                        ? pal.brandAmber
+                        : pal.mutedForeground,
+                    icon: const Icon(Icons.tune_rounded),
+                    onPressed: () => showAdvancedSettingsPopover(
+                      context: context,
+                      customQimenTime: _customQimenTime,
+                      onCustomQimenTimeChanged: (dt) =>
+                          setState(() => _customQimenTime = dt),
                     ),
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _inputCtl,
-                  focusNode: _inputFocus,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendPrompt(),
-                  decoration: const InputDecoration(
-                    hintText: '问八字原局、某年流年运势，或随时问近期决策起奇门…',
-                    isDense: true,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  // 双人合盘按钮 / 胶囊
+                  if (showPartnerPill)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: _openCompatibility,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _partner != null
+                              ? pal.chipSelectedBg
+                              : pal.primaryPillBg,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.people_outline_rounded,
+                              size: 14,
+                              color: _partner != null
+                                  ? pal.foreground
+                                  : pal.primaryPillFg,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _partner != null
+                                  ? _partner!.displayLabel
+                                  : '选择合盘对象',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: _partner != null
+                                    ? pal.foreground
+                                    : pal.primaryPillFg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '双人合盘',
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      color: pal.mutedForeground,
+                      icon: const Icon(Icons.people_outline_rounded),
+                      onPressed: _openCompatibility,
+                    ),
+                  const Spacer(),
+                  // Pro NEW · 标准 ∨ 选择器
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => showModelReasoningPopover(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            isPro ? 'Pro' : 'Basic',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: pal.foreground,
+                            ),
+                          ),
+                          if (isPro) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 0.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: pal.brandAmber.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: pal.brandAmber.withValues(alpha: 0.65),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                'NEW',
+                                style: TextStyle(
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.brandAmber,
+                                ),
+                              ),
+                            ),
+                          ],
+                          Text(
+                            ' · $depthLabel',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: pal.mutedForeground,
+                            ),
+                          ),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: pal.mutedForeground,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  // 发送 / 停止圆按钮
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _streaming ? _stopStreaming : _sendPrompt,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _streaming
+                            ? pal.primaryPillBg
+                            : pal.chipSelectedBg,
+                      ),
+                      child: Icon(
+                        _streaming
+                            ? Icons.stop_rounded
+                            : Icons.arrow_upward_rounded,
+                        size: 18,
+                        color: _streaming ? pal.primaryPillFg : pal.foreground,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              if (_streaming)
-                FilledButton.tonal(
-                  onPressed: _stopStreaming,
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 11),
-                    minimumSize: const Size(44, 42),
-                  ),
-                  child: const Icon(Icons.stop_rounded, size: 20),
-                )
-              else
-                FilledButton(
-                  onPressed: _sendPrompt,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _kBrandAccent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 11),
-                    minimumSize: const Size(44, 42),
-                  ),
-                  child: const Icon(Icons.arrow_upward_rounded, size: 20),
-                ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _modeToggleChip(ThemeData theme, TianfuInferenceMode target) {
-    final selected = _mode == target;
-    return InkWell(
-      onTap: () {
-        setState(() => _mode = target);
-        AppSettings.instance.setTianfuMode(target);
-      },
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: selected
-              ? _kBrandAccent.withValues(alpha: 0.14)
-              : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: selected
-                ? _kBrandAccent.withValues(alpha: 0.5)
-                : Colors.transparent,
-          ),
         ),
-        child: Text(
-          target.labelZh,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected
-                ? _kBrandAccent
-                : theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ),
+      ],
     );
   }
 }
 
-/// 渲染结构化命理正文（自动高亮「主判断 / 备选判断 / 行动方向」及盘面标签，保持全文可复制）。
-class _FormattedAnswer extends StatelessWidget {
-  const _FormattedAnswer({required this.text});
+// ============================== 结构化回复文本渲染 ==============================
+
+class _StructuredReplyText extends StatelessWidget {
+  const _StructuredReplyText({required this.text});
   final String text;
 
   static const Set<String> _sectionTitles = {
@@ -2054,12 +2463,12 @@ class _FormattedAnswer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final baseStyle = theme.textTheme.bodyMedium?.copyWith(
-          fontSize: 14.8,
-          height: 1.65,
-        ) ??
-        const TextStyle(fontSize: 14.8, height: 1.65);
+    final pal = TianfuPalette.of(context);
+    final baseStyle = TextStyle(
+      fontSize: 14.5,
+      height: 1.7,
+      color: pal.foreground,
+    );
 
     final lines = text.split('\n');
     final spans = <TextSpan>[];
@@ -2074,9 +2483,9 @@ class _FormattedAnswer extends StatelessWidget {
           text: '$trimmed$nl',
           style: baseStyle.copyWith(
             fontSize: 15.5,
-            fontWeight: FontWeight.w800,
-            color: _kBrandAccent,
-            height: 1.9,
+            fontWeight: FontWeight.w700,
+            color: pal.foreground,
+            height: 2.0,
           ),
         ));
         continue;
@@ -2089,15 +2498,13 @@ class _FormattedAnswer extends StatelessWidget {
         spans.add(TextSpan(
           text: '${metaMatch.group(1)}${metaMatch.group(2)}',
           style: baseStyle.copyWith(
-            fontWeight: FontWeight.w700,
-            color: theme.colorScheme.onSurface,
+            fontWeight: FontWeight.w600,
+            color: pal.foreground,
           ),
         ));
         spans.add(TextSpan(
           text: '${metaMatch.group(3)}$nl',
-          style: baseStyle.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
+          style: baseStyle.copyWith(color: pal.foreground.withValues(alpha: 0.85)),
         ));
         continue;
       }
@@ -2109,103 +2516,32 @@ class _FormattedAnswer extends StatelessWidget {
   }
 }
 
-class _ReasoningAccordion extends StatefulWidget {
-  const _ReasoningAccordion({
-    required this.text,
-    this.initialExpanded = false,
-  });
-  final String text;
-  final bool initialExpanded;
+// ============================== 快捷新建/切换档案 ==============================
 
-  @override
-  State<_ReasoningAccordion> createState() => _ReasoningAccordionState();
-}
-
-class _ReasoningAccordionState extends State<_ReasoningAccordion> {
-  late bool _expanded = widget.initialExpanded;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Row(
-              children: [
-                Icon(Icons.psychology_outlined,
-                    size: 15, color: theme.colorScheme.onSurfaceVariant),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '模型原生思考链 (${widget.text.length} 字)',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Icon(
-                  _expanded ? Icons.expand_less : Icons.expand_more,
-                  size: 16,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-          if (_expanded) ...[
-            const SizedBox(height: 6),
-            SelectableText(
-              widget.text,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-                height: 1.55,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// 快捷选择/新建命主档案弹窗，避免跳离当前对话流。
 class _QuickProfileSheet extends StatefulWidget {
   const _QuickProfileSheet({
     required this.profiles,
     required this.activeProfile,
     required this.onPickExisting,
-    this.initialEdit,
+    this.createOnly = false,
   });
 
   final List<BirthProfile> profiles;
   final BirthProfile? activeProfile;
   final ValueChanged<BirthProfile> onPickExisting;
-  final BirthProfile? initialEdit;
+  final bool createOnly;
 
   @override
   State<_QuickProfileSheet> createState() => _QuickProfileSheetState();
 }
 
 class _QuickProfileSheetState extends State<_QuickProfileSheet> {
-  late bool _creating = widget.profiles.isEmpty || widget.initialEdit != null;
-  late final _nameCtl =
-      TextEditingController(text: widget.initialEdit?.name ?? '');
-  late final _dateCtl = TextEditingController(
-      text: widget.initialEdit?.birthDate ?? '1996-09-01');
-  late final _timeCtl =
-      TextEditingController(text: widget.initialEdit?.birthTime ?? '04:00');
-  late final _placeCtl =
-      TextEditingController(text: widget.initialEdit?.birthPlace ?? '');
-  late String _gender = widget.initialEdit?.gender ?? '男';
+  late bool _creating = widget.createOnly || widget.profiles.isEmpty;
+  final _nameCtl = TextEditingController();
+  final _dateCtl = TextEditingController(text: '1996-09-01');
+  final _timeCtl = TextEditingController(text: '04:00');
+  final _placeCtl = TextEditingController();
+  String _gender = '男';
 
   @override
   void dispose() {
@@ -2227,23 +2563,22 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
     final name = _nameCtl.text.trim().isEmpty ? '命主' : _nameCtl.text.trim();
     final time = _timeCtl.text.trim();
     final place = _placeCtl.text.trim();
-    final p = BirthProfile(
-      id: widget.initialEdit?.id ?? ProfileStore.newId(),
+    Navigator.of(context).pop(BirthProfile(
+      id: ProfileStore.newId(),
       name: name,
       gender: _gender,
       birthDate: date,
       birthTime: time.isEmpty ? null : time,
       birthPlace: place.isEmpty ? null : place,
-    );
-    Navigator.of(context).pop(p);
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final pal = TianfuPalette.of(context);
     final bottom = MediaQuery.of(context).viewInsets.bottom;
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + bottom),
+      padding: EdgeInsets.fromLTRB(18, 16, 18, 18 + bottom),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2253,8 +2588,10 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
               children: [
                 Text(
                   _creating ? '新建命主档案' : '切换命主档案',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: pal.foreground,
                   ),
                 ),
                 const Spacer(),
@@ -2264,7 +2601,7 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
                     icon: const Icon(Icons.add, size: 17),
                     label: const Text('新建'),
                   )
-                else if (widget.profiles.isNotEmpty)
+                else if (widget.profiles.isNotEmpty && !widget.createOnly)
                   TextButton(
                     onPressed: () => setState(() => _creating = false),
                     child: const Text('返回列表'),
@@ -2277,20 +2614,28 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 6),
                   leading: CircleAvatar(
-                    backgroundColor: _kBrandAccent.withValues(alpha: 0.14),
+                    backgroundColor: pal.hover,
                     child: Text(
                       p.name.isNotEmpty ? p.name.characters.first : '命',
-                      style: const TextStyle(
-                        color: _kBrandAccent,
-                        fontWeight: FontWeight.w700,
+                      style: TextStyle(
+                        color: pal.foreground,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  title: Text(p.name,
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(p.summary()),
+                  title: Text(
+                    p.name,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w500,
+                      color: pal.foreground,
+                    ),
+                  ),
+                  subtitle: Text(
+                    p.summary(),
+                    style: TextStyle(color: pal.mutedForeground),
+                  ),
                   trailing: widget.activeProfile?.id == p.id
-                      ? const Icon(Icons.check_circle, color: _kBrandAccent)
+                      ? Icon(Icons.check_circle, color: pal.brandAmber)
                       : null,
                   onTap: () => widget.onPickExisting(p),
                 ),
@@ -2357,10 +2702,6 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: _submitNew,
-                style: FilledButton.styleFrom(
-                  backgroundColor: _kBrandAccent,
-                  foregroundColor: Colors.white,
-                ),
                 child: const Text('保存并排盘'),
               ),
             ],
