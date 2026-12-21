@@ -6,6 +6,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../tianfu/models.dart';
+
 const _kLocale = 'app_locale';
 const _kThemeMode = 'app_theme_mode';
 const _kFontScale = 'app_font_scale';
@@ -13,6 +15,7 @@ const _kFgNotification = 'app_fg_notification';
 const _kStreaming = 'app_streaming';
 const _kSaveHistory = 'app_save_history';
 const _kDefaultEngine = 'app_default_engine';
+const _kTianfuMode = 'app_tianfu_mode';
 
 enum AppThemeMode { system, light, dark }
 
@@ -35,6 +38,7 @@ class AppSettings extends ChangeNotifier {
   bool _streaming = true;                  // 流式输出
   bool _saveHistory = true;                // 自动存历史
   String? _defaultEngine;                  // 启动时默认引擎 id
+  TianfuInferenceMode _tianfuMode = TianfuInferenceMode.distilled;
 
   String get locale => _locale;
   AppThemeMode get themeMode => _themeMode;
@@ -44,6 +48,7 @@ class AppSettings extends ChangeNotifier {
   bool get streaming => _streaming;
   bool get saveHistory => _saveHistory;
   String? get defaultEngine => _defaultEngine;
+  TianfuInferenceMode get tianfuMode => _tianfuMode;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -56,6 +61,7 @@ class AppSettings extends ChangeNotifier {
     _streaming = prefs.getBool(_kStreaming) ?? true;
     _saveHistory = prefs.getBool(_kSaveHistory) ?? true;
     _defaultEngine = prefs.getString(_kDefaultEngine);
+    _tianfuMode = TianfuInferenceMode.fromStorage(prefs.getString(_kTianfuMode));
     notifyListeners();
   }
 
@@ -119,6 +125,14 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setTianfuMode(TianfuInferenceMode v) async {
+    if (v == _tianfuMode) return;
+    _tianfuMode = v;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kTianfuMode, v.storageKey);
+    notifyListeners();
+  }
+
   /// 清空全部 App 偏好 + 占卜历史 + 档案 + LLM 配置.
   /// 谨慎调用, UI 上必须二次确认.
   Future<void> wipeAll() async {
@@ -131,6 +145,7 @@ class AppSettings extends ChangeNotifier {
     _streaming = true;
     _saveHistory = true;
     _defaultEngine = null;
+    _tianfuMode = TianfuInferenceMode.distilled;
     notifyListeners();
   }
 }

@@ -10,6 +10,7 @@ import '../../i18n/strings.dart';
 import '../../llm/client.dart';
 import '../../llm/config.dart';
 import '../../storage/app_settings.dart';
+import '../../tianfu/models.dart';
 import 'about_screen.dart';
 import 'prompts_screen.dart';
 import 'provider_guide_screen.dart';
@@ -121,7 +122,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'exportedAt': DateTime.now().toIso8601String(),
       'version': '0.5',
       'data': {
-        for (final k in keys) k: prefs.get(k),
+        for (final k in keys)
+          if (k != kApiKeyFallbackPrefKey) k: prefs.get(k),
       },
     };
     final json = const JsonEncoder.withIndent('  ').convert(dump);
@@ -555,6 +557,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
               ],
               onChanged: settings.setDefaultEngine,
+            ),
+            const SizedBox(height: 16),
+
+            // 默认天府推演模式
+            _row(theme, S.t('settings.tianfu_mode')),
+            _choiceRow([
+              (
+                '⚡ ${TianfuInferenceMode.distilled.labelZh}',
+                settings.tianfuMode == TianfuInferenceMode.distilled,
+                () => settings.setTianfuMode(TianfuInferenceMode.distilled),
+              ),
+              (
+                '🧠 ${TianfuInferenceMode.harness.labelZh}',
+                settings.tianfuMode == TianfuInferenceMode.harness,
+                () => settings.setTianfuMode(TianfuInferenceMode.harness),
+              ),
+            ]),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                S.t('settings.tianfu_mode_hint'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
             ),
 
             // ============= 提示词 =============

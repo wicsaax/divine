@@ -6,96 +6,31 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'protocol.dart';
+
+export 'protocol.dart';
+
 const String _kEndpoint = 'llm_endpoint';
 const String _kModel = 'llm_model';
 const String _kTemperature = 'llm_temperature';
 const String _kMaxTokens = 'llm_max_tokens';
 const String _kReasoningEffort = 'llm_reasoning_effort';
 const String _kApiKeySecure = 'llm_api_key';
+// 当某些平台 (如未适配的桌面端/异常 keystore) 的 secure storage 不可用时的私有沙箱兜底键.
+// 导出备份时会被过滤, 避免明文导出.
+const String kApiKeyFallbackPrefKey = 'llm_api_key_fallback';
 
-const String defaultDeepSeekEndpoint = 'https://api.deepseek.com/v1';
-const String defaultDeepSeekModel = 'deepseek-flash';
-const int defaultMaxTokens = 8192;
 const int _legacyDefaultMaxTokens = 2048;
 
-const Set<String> _legacyDeepSeekFlashModels = {
-  'deepseek-v4-flash',
-  'deepseek-v4-flash-vision-exp',
-};
-
-/// 思考模式与推理深度控制 (适配 DeepSeek V4.1 `deepseek-flash` / `deepseek-v4-pro` 等推理模型).
-enum ReasoningEffort {
-  /// 跟随模型默认 (不发送额外参数; DeepSeek V4.1 默认开启 high 深度思考).
-  auto('auto'),
-
-  /// 关闭思考模式 (DeepSeek 传 `thinking: {"type": "disabled"}`, 响应更快).
-  off('none'),
-
-  /// 轻度思考 (`reasoning_effort: "low"`).
-  low('low'),
-
-  /// 深度思考 (`reasoning_effort: "high"`, DeepSeek V4.1 默认档位).
-  high('high'),
-
-  /// 极致思考 (`reasoning_effort: "max"`).
-  max('max');
-
-  const ReasoningEffort(this.apiValue);
-
-  final String apiValue;
-
-  static ReasoningEffort fromStorage(String? raw) {
-    for (final v in ReasoningEffort.values) {
-      if (v.apiValue == raw || v.name == raw) return v;
-    }
-    return ReasoningEffort.auto;
-  }
-}
-
-bool isDeepSeekConfig(String endpoint, String model) {
-  final m = model.trim().toLowerCase();
-  if (m.startsWith('deepseek')) return true;
-  final uri = Uri.tryParse(endpoint.trim().toLowerCase());
-  final host = uri?.host ?? '';
-  return host == 'api.deepseek.com' || host.endsWith('.deepseek.com');
-}
-
-/// 将已退役的旧版 DeepSeek V4 Flash 模型名自动迁移到官方 V4.1 标识 `deepseek-flash`.
-String migrateLegacyDeepSeekModel(String endpoint, String model) {
-  final trimmed = model.trim();
-  if (!isDeepSeekConfig(endpoint, trimmed)) return trimmed;
-  if (_legacyDeepSeekFlashModels.contains(trimmed.toLowerCase())) {
-    return defaultDeepSeekModel;
-  }
-  return trimmed;
-}
-
-class LLMConfig {
-  String endpoint;
-  String model;
-  String apiKey;
-  double temperature;
-  int maxTokens;
-  ReasoningEffort reasoningEffort;
-
+class LLMConfig extends LLMConnectionOptions {
   LLMConfig({
-    this.endpoint = defaultDeepSeekEndpoint,
-    this.model = defaultDeepSeekModel,
-    this.apiKey = '',
-    this.temperature = 0.8,
-    this.maxTokens = defaultMaxTokens,
-    this.reasoningEffort = ReasoningEffort.auto,
+    super.endpoint = defaultDeepSeekEndpoint,
+    super.model = defaultDeepSeekModel,
+    super.apiKey = '',
+    super.temperature = 0.8,
+    super.maxTokens = defaultMaxTokens,
+    super.reasoningEffort = ReasoningEffort.auto,
   });
-
-  bool get isReady => apiKey.isNotEmpty && endpoint.isNotEmpty && model.isNotEmpty;
-
-  bool get isDeepSeek => isDeepSeekConfig(endpoint, model);
-
-  String get maskedKey {
-    if (apiKey.isEmpty) return '(未设置)';
-    if (apiKey.length <= 8) return '*' * apiKey.length;
-    return '${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}';
-  }
 
   LLMConfig copy() => LLMConfig(
         endpoint: endpoint,
@@ -143,12 +78,31 @@ class LLMConfigStore {
       maxTokens: maxTokens,
       reasoningEffort: ReasoningEffort.fromStorage(prefs.getString(_kReasoningEffort)),
     );
+    String key = '';
+    bool secureAvailable = false;
     try {
-      cfg.apiKey = (await _secure.read(key: _kApiKeySecure)) ?? '';
+      key = (await _secure.read(key: _kApiKeySecure)) ?? '';
+      secureAvailable = true;
     } catch (_) {
-      // secure storage 在某些 desktop/web 平台不可用, 回退到不持久化的 key
-      cfg.apiKey = '';
+      key = '';
     }
+    if (key.isEmpty) {
+      final fallback = prefs.getString(kApiKeyFallbackPrefKey) ?? '';
+      if (fallback.isNotEmpty) {
+        key = fallback;
+        // 如果 secure storage 现已可用, 自动将兜底 key 迁移回加密存储.
+        if (secureAvailable) {
+          try {
+            await _secure.write(key: _kApiKeySecure, value: fallback);
+            final verified = await _secure.read(key: _kApiKeySecure);
+            if (verified == fallback) {
+              await prefs.remove(kApiKeyFallbackPrefKey);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+    cfg.apiKey = key;
     return cfg;
   }
 
@@ -159,14 +113,25 @@ class LLMConfigStore {
     await prefs.setDouble(_kTemperature, cfg.temperature);
     await prefs.setInt(_kMaxTokens, cfg.maxTokens);
     await prefs.setString(_kReasoningEffort, cfg.reasoningEffort.apiValue);
+    bool secureSaved = false;
     try {
       if (cfg.apiKey.isEmpty) {
         await _secure.delete(key: _kApiKeySecure);
+        await prefs.remove(kApiKeyFallbackPrefKey);
+        secureSaved = true;
       } else {
         await _secure.write(key: _kApiKeySecure, value: cfg.apiKey);
+        final verified = await _secure.read(key: _kApiKeySecure);
+        if (verified == cfg.apiKey) {
+          secureSaved = true;
+          await prefs.remove(kApiKeyFallbackPrefKey);
+        }
       }
     } catch (_) {
-      // 写入 secure storage 失败 (例如 web 平台), 当前进程内的 key 仍有效.
+      secureSaved = false;
+    }
+    if (!secureSaved && cfg.apiKey.isNotEmpty) {
+      await prefs.setString(kApiKeyFallbackPrefKey, cfg.apiKey);
     }
   }
 }

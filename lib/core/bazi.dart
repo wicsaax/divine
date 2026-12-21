@@ -12,6 +12,7 @@
 
 import 'package:lunar/lunar.dart';
 
+import 'bazi_rules.dart';
 import 'divination.dart';
 import 'solar_time.dart';
 
@@ -225,6 +226,25 @@ class BaziEngine extends DivinationEngine {
       ),
     ];
 
+    final ruleAnalysis = BaziRuleEngine.analyzeNatal(
+      ec: ec,
+      timeKnown: timeKnown,
+      gender: gender,
+      daYun: daYunList,
+    );
+    final boundaryRisk = timeKnown
+        ? checkHourBoundaryRisk(
+            clockTime: DateTime(y, mo, d, hour, minute),
+            correction: correction,
+            rawPlace: birthplace,
+          )
+        : const HourBoundaryRisk(
+            hasRisk: true,
+            primaryZhi: '未知',
+            reason: '未提供出生时辰，时柱与精确应期受限。',
+            confidencePenalty: 0.18,
+          );
+
     return DivinationResult(
       engineId: id,
       engineName: nameZh,
@@ -241,6 +261,8 @@ class BaziEngine extends DivinationEngine {
         'zodiac': zodiac,
         'jieqi': term.isNotEmpty ? term : '',
         'dayMaster': dayMaster,
+        'boundaryRisk': boundaryRisk.toJson(),
+        'ruleAnalysis': ruleAnalysis,
         // 真太阳时修正信息: 给 UI/LLM 看 "我们用了什么时间排盘"
         'solarCorrection': {
           'applied': correction.applied,

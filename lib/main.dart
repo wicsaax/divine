@@ -14,8 +14,10 @@ import 'core/maya.dart';
 import 'core/numerology.dart';
 import 'core/ogham.dart';
 import 'core/plum.dart';
+import 'core/qimen.dart';
 import 'core/runes.dart';
 import 'core/tarot.dart';
+import 'core/tianfu_engine.dart';
 import 'core/yesno.dart';
 import 'core/ziwei.dart';
 import 'i18n/strings.dart';
@@ -25,6 +27,7 @@ import 'storage/prompt_store.dart';
 import 'ui/screens/home_screen.dart';
 
 void _registerEngines() {
+  DivinationRegistry.register(TianfuEngine());
   DivinationRegistry.register(TarotEngine());
   DivinationRegistry.register(LenormandEngine());
   DivinationRegistry.register(IChingEngine());
@@ -32,6 +35,7 @@ void _registerEngines() {
   DivinationRegistry.register(HoroscopeEngine());
   DivinationRegistry.register(BaziEngine());
   DivinationRegistry.register(ZiWeiEngine());
+  DivinationRegistry.register(QiMenEngine());
   DivinationRegistry.register(AstrologyEngine());
   DivinationRegistry.register(NumerologyEngine());
   DivinationRegistry.register(RunesEngine());

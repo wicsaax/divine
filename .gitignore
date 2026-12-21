@@ -49,3 +49,7 @@ app.*.map.json
 *.keystore
 android/key.properties
 key.properties
+
+# MingLi-Bench 外部基准数据与本地评测日志
+/benchmark/mingli_bench/
+/benchmark/results/

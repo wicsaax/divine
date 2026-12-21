@@ -19,12 +19,15 @@ class ChatMessage {
   /// 这条消息是否被打断 (流式中途断网/后台被杀等).
   /// true 时 UI 渲染"继续"按钮.
   final bool interrupted;
+  /// 天府双模推演的工程追踪与置信度凭证 (可选, 仅 assistant 消息使用, 向后兼容旧历史).
+  final Map<String, dynamic>? tianfuTrace;
 
   const ChatMessage({
     required this.role,
     required this.content,
     this.reasoning = '',
     this.interrupted = false,
+    this.tianfuTrace,
   });
 
   Map<String, dynamic> toJson() => {
@@ -32,6 +35,7 @@ class ChatMessage {
         'content': content,
         if (reasoning.isNotEmpty) 'reasoning': reasoning,
         if (interrupted) 'interrupted': true,
+        if (tianfuTrace != null) 'tianfuTrace': tianfuTrace,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -39,6 +43,7 @@ class ChatMessage {
         content: j['content'] as String,
         reasoning: (j['reasoning'] as String?) ?? '',
         interrupted: (j['interrupted'] as bool?) ?? false,
+        tianfuTrace: (j['tianfuTrace'] as Map?)?.cast<String, dynamic>(),
       );
 }
 

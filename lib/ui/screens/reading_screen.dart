@@ -6,11 +6,15 @@ import '../../core/divination.dart';
 import '../../i18n/strings.dart';
 import '../../llm/client.dart';
 import '../../llm/config.dart';
+import '../../llm/stream_service.dart';
 import '../../storage/app_settings.dart';
 import '../../storage/history.dart';
 import '../../storage/profile.dart';
 import '../../storage/prompt_store.dart';
-import '../widgets/bazi_widget.dart';
+import '../../tianfu/distilled_prompt.dart';
+import '../../tianfu/harness_orchestrator.dart';
+import '../../tianfu/models.dart';
+import '../../tianfu/rule_pruner.dart';
 import '../widgets/crystal_ball_widget.dart';
 import '../widgets/hexagram_widget.dart';
 import '../widgets/lenormand_widget.dart';
@@ -20,8 +24,9 @@ import '../widgets/plum_widget.dart';
 import '../widgets/rune_stone_widget.dart';
 import '../widgets/scroll_widget.dart';
 import '../widgets/tarot_card_widget.dart';
+import '../widgets/tianfu_trace_panel.dart';
+import '../widgets/tianfu_tri_chart_widget.dart';
 import '../widgets/yesno_widget.dart';
-import '../widgets/ziwei_chart_widget.dart';
 import 'profiles_screen.dart';
 
 class ReadingScreen extends StatefulWidget {
@@ -56,6 +61,10 @@ class _ReadingScreenState extends State<ReadingScreen> {
   bool _streaming = false;
   String _streamingText = '';
   String _streamingReasoning = '';
+  String _streamingStatus = '';
+  TianfuHarnessTrace? _streamingTrace;
+  TianfuLiveChartState? _liveChartState;
+  TianfuInferenceMode _tianfuMode = AppSettings.instance.tianfuMode;
   String? _error;
   bool _saved = false;
   String? _recordId;        // 同一次 reading 反复保存用同一个 id (避免历史里重复)
@@ -81,8 +90,100 @@ class _ReadingScreenState extends State<ReadingScreen> {
       _saved = true;
       _recordId = widget.replay!.id;
       _tags = List.of(widget.replay!.tags);
+      _restoreLiveChartStateFromHistory();
     }
     _resetManualDefaults();
+  }
+
+  void _restoreLiveChartStateFromHistory() {
+    TianfuLiveChartState? acc;
+    for (final m in _messages) {
+      if (m.role == 'assistant' && m.tianfuTrace != null) {
+        final tr = TianfuHarnessTrace.fromJson(m.tianfuTrace!);
+        if (tr.liveChartState != null) {
+          acc = acc == null
+              ? tr.liveChartState
+              : acc.mergeWith(tr.liveChartState);
+        }
+      }
+    }
+    _liveChartState = acc;
+  }
+
+  void _mergeLiveChartState(TianfuLiveChartState? next) {
+    if (next == null) return;
+    _liveChartState = _liveChartState == null
+        ? next
+        : _liveChartState!.mergeWith(next);
+  }
+
+  List<TianfuReportEntry> _buildReportEntries() {
+    final entries = <TianfuReportEntry>[];
+    String lastQuestion = _questionCtl.text.trim();
+    var turnNum = 0;
+    for (var i = 0; i < _messages.length; i++) {
+      final m = _messages[i];
+      if (m.role == 'system') continue;
+      if (i == 1 && m.role == 'user') continue;
+      if (m.role == 'user') {
+        lastQuestion = m.content.trim();
+        continue;
+      }
+      if (m.role == 'assistant' && m.content.trim().isNotEmpty) {
+        turnNum++;
+        final tr = m.tianfuTrace != null
+            ? TianfuHarnessTrace.fromJson(m.tianfuTrace!)
+            : null;
+        final badge = tr?.liveChartState?.badgeLabel;
+        final label = (badge != null && badge.isNotEmpty)
+            ? '第$turnNum轮 · $badge'
+            : '第$turnNum轮';
+        final parsed = TianfuReportParser.parse(
+          content: m.content,
+          turnLabel: label,
+          question: lastQuestion,
+        );
+        if (!parsed.isEmpty) entries.add(parsed);
+      }
+    }
+    if (_streaming && _streamingText.trim().length > 40) {
+      turnNum++;
+      final badge = _streamingTrace?.liveChartState?.badgeLabel;
+      final parsed = TianfuReportParser.parse(
+        content: _streamingText,
+        turnLabel: '推演中${badge != null ? ' · $badge' : ''}',
+        question: lastQuestion,
+      );
+      if (!parsed.isEmpty) entries.add(parsed);
+    }
+    return entries;
+  }
+
+  void _openLiveChartSheet({int? initialTab}) {
+    if (_result == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) {
+        return SizedBox(
+          height: MediaQuery.of(sheetCtx).size.height * 0.90,
+          child: TianfuTriChartWidget(
+            extras: _result!.extras,
+            accent: _accent,
+            liveState: _liveChartState,
+            reportEntries: _buildReportEntries(),
+            isModalSheet: true,
+            initialTab: initialTab,
+            onClose: () => Navigator.of(sheetCtx).pop(),
+          ),
+        );
+      },
+    );
   }
 
   /// 把当前变体下手抽字段的默认值填进 _manualSelections.
@@ -185,6 +286,9 @@ class _ReadingScreenState extends State<ReadingScreen> {
     setState(() {
       _result = result;
       _messages.clear();
+      _liveChartState = supportsTianfuMode(widget.engine.id)
+          ? const TianfuLiveChartState(badgeLabel: '原局', preferredTab: 'bazi_qimen')
+          : null;
       _error = null;
       _saved = false;
     });
@@ -218,6 +322,9 @@ class _ReadingScreenState extends State<ReadingScreen> {
     setState(() {
       _result = result;
       _messages.clear();
+      _liveChartState = supportsTianfuMode(widget.engine.id)
+          ? const TianfuLiveChartState(badgeLabel: '原局', preferredTab: 'bazi_qimen')
+          : null;
       _error = null;
       _saved = false;
     });
@@ -230,6 +337,33 @@ class _ReadingScreenState extends State<ReadingScreen> {
   Future<void> _interpret() async {
     if (_streaming || _result == null) return;
     final question = _questionCtl.text.trim();
+    final customActive = PromptStore.instance.activeFor(widget.engine.id);
+
+    if (supportsTianfuMode(widget.engine.id)) {
+      if (_tianfuMode == TianfuInferenceMode.harness) {
+        await _runTianfuHarness(
+          question: question,
+          customSystemPromptOverride: customActive?.body,
+        );
+        return;
+      }
+      // 模式 2: 天府蒸馏极速 (单次高密度规则剪枝 + 目标年份预扫描 + 三阶互证 CoT)
+      final bundle = TianfuDistilledBuilder.build(
+        result: _result!,
+        question: question,
+        customSystemPromptOverride: customActive?.body,
+      );
+      setState(() {
+        _messages
+          ..clear()
+          ..add(ChatMessage(role: 'system', content: bundle.systemPrompt))
+          ..add(ChatMessage(role: 'user', content: bundle.userPrompt));
+        _mergeLiveChartState(bundle.trace.liveChartState);
+      });
+      await _runStream(pendingTrace: bundle.trace);
+      return;
+    }
+
     final userPrompt = widget.engine.buildUserPrompt(
       question: question,
       result: _result!,
@@ -246,11 +380,185 @@ class _ReadingScreenState extends State<ReadingScreen> {
     await _runStream();
   }
 
+  /// 模式 1: 天府大师模块化渐进「推理即工具」编排 (支持首轮原局与多轮追问).
+  Future<void> _runTianfuHarness({
+    required String question,
+    String? customSystemPromptOverride,
+    bool isFollowup = false,
+  }) async {
+    final liveStreaming = AppSettings.instance.streaming;
+    final priorConv = <Map<String, String>>[];
+    if (isFollowup) {
+      for (var i = 0; i < _messages.length; i++) {
+        final m = _messages[i];
+        if (m.role == 'system') continue;
+        if (i == 1 && m.role == 'user') continue;
+        priorConv.add({'role': m.role, 'content': m.content});
+      }
+      setState(() {
+        _messages.add(ChatMessage(role: 'user', content: question));
+        _streaming = true;
+        _streamingText = '';
+        _streamingReasoning = '';
+        _streamingStatus = '正在承接前序命盘并启动渐进推演…';
+        _streamingTrace = null;
+        _error = null;
+        _saved = false;
+      });
+    } else {
+      final bundleForContext = TianfuDistilledBuilder.build(
+        result: _result!,
+        question: question,
+        customSystemPromptOverride: customSystemPromptOverride,
+      );
+      setState(() {
+        _messages
+          ..clear()
+          ..add(ChatMessage(role: 'system', content: bundleForContext.systemPrompt))
+          ..add(ChatMessage(role: 'user', content: bundleForContext.userPrompt));
+        _streaming = true;
+        _streamingText = '';
+        _streamingReasoning = '';
+        _streamingStatus = '正在启动天府渐进式推演引擎…';
+        _streamingTrace = null;
+        _error = null;
+      });
+    }
+    _scrollToBottom();
+
+    final contentBuf = StringBuffer();
+    final reasoningBuf = StringBuffer();
+    TianfuHarnessTrace? latestTrace;
+
+    await LlmStreamService.start();
+    try {
+      final stream = TianfuHarnessOrchestrator.runStream(
+        config: widget.config,
+        result: _result!,
+        question: question,
+        customSystemPromptOverride: customSystemPromptOverride,
+        priorConversation: priorConv,
+      );
+      await for (final ev in stream) {
+        switch (ev.kind) {
+          case TianfuEventKind.status:
+            setState(() => _streamingStatus = ev.statusText ?? '');
+          case TianfuEventKind.trace:
+            latestTrace = ev.trace;
+            setState(() {
+              _streamingTrace = ev.trace;
+              _mergeLiveChartState(ev.trace?.liveChartState);
+            });
+          case TianfuEventKind.chunk:
+            final chunk = ev.chunk!;
+            if (chunk.type == LLMChunkType.reasoning) {
+              reasoningBuf.write(chunk.text);
+              if (liveStreaming) {
+                setState(() => _streamingReasoning = reasoningBuf.toString());
+              }
+            } else {
+              contentBuf.write(chunk.text);
+              if (liveStreaming) {
+                setState(() => _streamingText = contentBuf.toString());
+              }
+            }
+        }
+        if (liveStreaming) _scrollToBottom();
+      }
+      setState(() {
+        _messages.add(ChatMessage(
+          role: 'assistant',
+          content: contentBuf.toString(),
+          reasoning: reasoningBuf.toString(),
+          tianfuTrace: latestTrace?.toJson(),
+        ));
+        _streaming = false;
+        _streamingText = '';
+        _streamingReasoning = '';
+        _streamingStatus = '';
+        _streamingTrace = null;
+        _saved = false;
+      });
+      _scrollToBottom();
+    } catch (e) {
+      final partial = contentBuf.toString();
+      final partialReasoning = reasoningBuf.toString();
+      setState(() {
+        if (partial.isNotEmpty || partialReasoning.isNotEmpty) {
+          _messages.add(ChatMessage(
+            role: 'assistant',
+            content: partial,
+            reasoning: partialReasoning,
+            interrupted: true,
+            tianfuTrace: latestTrace?.toJson(),
+          ));
+        }
+        _streaming = false;
+        _streamingText = '';
+        _streamingReasoning = '';
+        _streamingStatus = '';
+        _streamingTrace = null;
+        _error = e.toString();
+        _saved = false;
+      });
+    } finally {
+      await LlmStreamService.stop();
+    }
+  }
+
   Future<void> _sendFollowup() async {
     if (_streaming) return;
     final text = _followupCtl.text.trim();
     if (text.isEmpty) return;
     _followupCtl.clear();
+
+    // 天府支持引擎追问路由: 彻底消除追问时丢失确定性大运/流年/紫微叠宫工具的问题
+    if (_result != null && supportsTianfuMode(widget.engine.id)) {
+      final customActive = PromptStore.instance.activeFor(widget.engine.id);
+      if (_tianfuMode == TianfuInferenceMode.harness) {
+        await _runTianfuHarness(
+          question: text,
+          customSystemPromptOverride: customActive?.body,
+          isFollowup: true,
+        );
+        return;
+      }
+
+      // 模式 2 (蒸馏极速) 追问: 若追问涉及具体年份/相对年份或新主题，动态补充确定性岁运与三代叠宫事实
+      final birthDateStr = (_result!.extras['birthdate'] as String?) ?? '';
+      final birthYear = int.tryParse(birthDateStr.split('-').first);
+      final followIntent = RulePruner.extractQueryIntent(
+        text,
+        birthYear: birthYear,
+      );
+      if (followIntent.isRealtimeQiMenDecision ||
+          followIntent.targetYears.isNotEmpty ||
+          followIntent.topic != '综合') {
+        final followBundle = TianfuDistilledBuilder.build(
+          result: _result!,
+          question: text,
+          customSystemPromptOverride: customActive?.body,
+        );
+        final apiMessages = <Map<String, String>>[
+          for (final m in _messages) {'role': m.role, 'content': m.content},
+          {
+            'role': 'user',
+            'content': followBundle.userPrompt,
+          },
+        ];
+        setState(() {
+          _messages.add(ChatMessage(role: 'user', content: text));
+          _mergeLiveChartState(followBundle.trace.liveChartState);
+          _saved = false;
+        });
+        await _runStream(
+          pendingTrace: followBundle.trace,
+          overrideApiMessages: apiMessages,
+        );
+        return;
+      }
+    }
+
     setState(() {
       _messages.add(ChatMessage(role: 'user', content: text));
       _saved = false;
@@ -258,12 +566,17 @@ class _ReadingScreenState extends State<ReadingScreen> {
     await _runStream();
   }
 
-  Future<void> _runStream() async {
+  Future<void> _runStream({
+    TianfuHarnessTrace? pendingTrace,
+    List<Map<String, String>>? overrideApiMessages,
+  }) async {
     final liveStreaming = AppSettings.instance.streaming;
     setState(() {
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
+      _streamingStatus = '';
+      _streamingTrace = pendingTrace;
       _error = null;
     });
     _scrollToBottom();
@@ -272,9 +585,10 @@ class _ReadingScreenState extends State<ReadingScreen> {
     try {
       final stream = LLMClient.streamChat(
         widget.config,
-        _messages
-            .map((m) => {'role': m.role, 'content': m.content})
-            .toList(),
+        overrideApiMessages ??
+            _messages
+                .map((m) => {'role': m.role, 'content': m.content})
+                .toList(),
       );
       await for (final chunk in stream) {
         if (chunk.type == LLMChunkType.reasoning) {
@@ -296,10 +610,13 @@ class _ReadingScreenState extends State<ReadingScreen> {
           role: 'assistant',
           content: contentBuf.toString(),
           reasoning: reasoningBuf.toString(),
+          tianfuTrace: pendingTrace?.toJson(),
         ));
         _streaming = false;
         _streamingText = '';
         _streamingReasoning = '';
+        _streamingStatus = '';
+        _streamingTrace = null;
         _saved = false;
       });
       _scrollToBottom();
@@ -314,11 +631,14 @@ class _ReadingScreenState extends State<ReadingScreen> {
             content: partial,
             reasoning: partialReasoning,
             interrupted: true,
+            tianfuTrace: pendingTrace?.toJson(),
           ));
         }
         _streaming = false;
         _streamingText = '';
         _streamingReasoning = '';
+        _streamingStatus = '';
+        _streamingTrace = null;
         _error = e.toString();
         _saved = false;
       });
@@ -386,6 +706,29 @@ class _ReadingScreenState extends State<ReadingScreen> {
           ],
         ),
         actions: [
+          if (_result != null && supportsTianfuMode(widget.engine.id))
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: TextButton.icon(
+                onPressed: () => _openLiveChartSheet(),
+                style: TextButton.styleFrom(
+                  backgroundColor: _accent.withValues(alpha: 0.13),
+                  foregroundColor: _accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.dashboard_customize_outlined, size: 16),
+                label: Text(
+                  _liveChartState?.badgeLabel.isNotEmpty == true
+                      ? _liveChartState!.badgeLabel
+                      : '实时命盘',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
           if (_result != null && !_streaming)
             IconButton(
               tooltip: S.t('btn.save'),
@@ -443,7 +786,15 @@ class _ReadingScreenState extends State<ReadingScreen> {
     if (_result == null) {
       widgets.addAll(_buildSetupSection(theme));
     } else {
-      widgets.add(_DivinationCard(engine: widget.engine, result: _result!));
+      widgets.add(_DivinationCard(
+        engine: widget.engine,
+        result: _result!,
+        liveChartState: _liveChartState,
+        reportEntries: _buildReportEntries(),
+        onExpandLiveChart: supportsTianfuMode(widget.engine.id)
+            ? () => _openLiveChartSheet()
+            : null,
+      ));
       widgets.add(const SizedBox(height: 12));
       widgets.add(_TagEditor(
         tags: _tags,
@@ -457,8 +808,19 @@ class _ReadingScreenState extends State<ReadingScreen> {
       ));
       widgets.add(const SizedBox(height: 12));
 
-      // 还没开始解读 + 有可独立呈现的结果 → 显示"解读"按钮
+      // 还没开始解读 + 有可独立呈现的结果 → 显示天府双模切换器 + "解读"按钮
       if (_messages.isEmpty && !_streaming) {
+        if (supportsTianfuMode(widget.engine.id)) {
+          widgets.add(_TianfuModeSelector(
+            mode: _tianfuMode,
+            accent: _accent,
+            onChanged: (m) {
+              setState(() => _tianfuMode = m);
+              AppSettings.instance.setTianfuMode(m);
+            },
+          ));
+          widgets.add(const SizedBox(height: 10));
+        }
         widgets.add(_InterpretCTA(
           accent: _accent,
           configured: widget.config.isReady,
@@ -480,8 +842,20 @@ class _ReadingScreenState extends State<ReadingScreen> {
         final m = _messages[i];
         if (m.role == 'system') continue;
         if (i == 1 && m.role == 'user') continue;
-        // assistant 消息且带思考链 → 折叠面板 (默认折起, 用户可点开)
-        if (m.role == 'assistant' && m.reasoning.isNotEmpty) {
+        // 天府推演链路与模块化阶段思考面板 (历史回放与实时均可展开)
+        TianfuHarnessTrace? parsedTrace;
+        if (m.role == 'assistant' && m.tianfuTrace != null) {
+          parsedTrace = TianfuHarnessTrace.fromJson(m.tianfuTrace!);
+          widgets.add(TianfuTracePanel(
+            trace: parsedTrace,
+            accent: _accent,
+            initialExpanded: false,
+          ));
+        }
+        // assistant 消息且带思考链 → 仅当未走模块化 stages 渲染时展示通用折叠面板，避免双面板重复
+        if (m.role == 'assistant' &&
+            m.reasoning.isNotEmpty &&
+            (parsedTrace == null || parsedTrace.stages.isEmpty)) {
           widgets.add(_ReasoningPanel(
             text: m.reasoning,
             accent: _accent,
@@ -497,8 +871,19 @@ class _ReadingScreenState extends State<ReadingScreen> {
           widgets.add(_ContinueButton(accent: _accent, onTap: _continueInterrupted));
         }
       }
-      // 推理过程 (R1 等模型): 流式中显示, 默认展开
-      if (_streaming && _streamingReasoning.isNotEmpty) {
+      // 天府流式中的模块化阶段面板 (思考中默认展开，正文开始后自动折起)
+      if (_streaming && _streamingTrace != null) {
+        widgets.add(TianfuTracePanel(
+          trace: _streamingTrace!,
+          accent: _accent,
+          live: _streamingText.isEmpty,
+          initialExpanded: _streamingText.isEmpty,
+        ));
+      }
+      // 通用推理过程 (R1/蒸馏模式): 仅当未由 TianfuTracePanel.stages 承载时展示
+      if (_streaming &&
+          _streamingReasoning.isNotEmpty &&
+          (_streamingTrace == null || _streamingTrace!.stages.isEmpty)) {
         widgets.add(_ReasoningPanel(
           text: _streamingReasoning,
           accent: _accent,
@@ -514,7 +899,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
           streaming: true,
         ));
       }
-      // 等待中 (还没收到任何内容)
+      // 等待中 (还没收到任何内容, 支持天府多核阶段进度展示)
       if (_streaming && _streamingText.isEmpty && _streamingReasoning.isEmpty) {
         widgets.add(Padding(
           padding: const EdgeInsets.symmetric(vertical: 14),
@@ -529,10 +914,15 @@ class _ReadingScreenState extends State<ReadingScreen> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Text(S.t('reading.thinking'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    )),
+                Text(
+                  _streamingStatus.isNotEmpty
+                      ? _streamingStatus
+                      : S.t('reading.thinking'),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1026,9 +1416,18 @@ class _ReadingScreenState extends State<ReadingScreen> {
 }
 
 class _DivinationCard extends StatelessWidget {
-  const _DivinationCard({required this.engine, required this.result});
+  const _DivinationCard({
+    required this.engine,
+    required this.result,
+    this.liveChartState,
+    this.reportEntries = const [],
+    this.onExpandLiveChart,
+  });
   final DivinationEngine engine;
   final DivinationResult result;
+  final TianfuLiveChartState? liveChartState;
+  final List<TianfuReportEntry> reportEntries;
+  final VoidCallback? onExpandLiveChart;
 
   Color _accent(BuildContext context) => engine.accentColorHex != null
       ? Color(engine.accentColorHex!)
@@ -1067,12 +1466,28 @@ class _DivinationCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       )),
                 ),
+                if (onExpandLiveChart != null)
+                  TextButton.icon(
+                    onPressed: onExpandLiveChart,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                    ),
+                    icon: const Icon(Icons.open_in_full, size: 14),
+                    label: const Text('全屏盘面', style: TextStyle(fontSize: 12)),
+                  ),
               ],
             ),
             const SizedBox(height: 12),
             // 引擎专属视觉 dispatch
             ..._buildEngineVisual(context, accent),
-            if (engine.id == 'bazi' || engine.id == 'astrology' || engine.id == 'oracle')
+            if (engine.id == 'bazi' ||
+                engine.id == 'astrology' ||
+                engine.id == 'oracle' ||
+                engine.id == 'tianfu')
               _buildExtrasOnly(context),
           ],
         ),
@@ -1108,19 +1523,47 @@ class _DivinationCard extends StatelessWidget {
       ];
     }
     if (id == 'bazi') {
-      final p = (ex['pillars'] as Map);
       return [
-        BaziPillars(
-          year: p['year'] as String,
-          month: p['month'] as String,
-          day: p['day'] as String,
-          hour: (p['hour'] as String).isNotEmpty ? p['hour'] as String : '—',
-          dayMaster: ex['dayMaster'] as String,
-          hourKnown: (p['hour'] as String).isNotEmpty,
+        TianfuTriChartWidget(
+          extras: ex,
+          accent: accent,
+          liveState: liveChartState,
+          reportEntries: reportEntries,
         ),
       ];
     }
-    if (id == 'ziwei') return _buildZiWei(context, accent);
+    if (id == 'ziwei') {
+      return [
+        TianfuTriChartWidget(
+          extras: ex,
+          accent: accent,
+          liveState: liveChartState,
+          reportEntries: reportEntries,
+          initialTab: 0,
+        ),
+      ];
+    }
+    if (id == 'qimen') {
+      return [
+        TianfuTriChartWidget(
+          extras: ex,
+          accent: accent,
+          liveState: liveChartState,
+          reportEntries: reportEntries,
+          initialTab: 1,
+        ),
+      ];
+    }
+    if (id == 'tianfu') {
+      return [
+        TianfuTriChartWidget(
+          extras: ex,
+          accent: accent,
+          liveState: liveChartState,
+          reportEntries: reportEntries,
+        ),
+      ];
+    }
     if (id == 'astrology') {
       final planets = (ex['planets'] as List).cast<Map<String, dynamic>>();
       final houses = (ex['houses'] as List).cast<Map>();
@@ -1294,31 +1737,6 @@ class _DivinationCard extends StatelessWidget {
                 child: Text('无变爻', style: theme.textTheme.bodySmall),
               ),
           ],
-        ),
-      ),
-    ];
-  }
-
-  List<Widget> _buildZiWei(BuildContext context, Color accent) {
-    final theme = Theme.of(context);
-    final ex = result.extras;
-    final palaces = (ex['palaces'] as List).cast<Map<String, dynamic>>();
-    final center = '${ex["mingPalace"]}\n${ex["bureau"]}\n紫微在${ex["ziWeiZhi"]}\n'
-        '${ex["yearGanZhi"]} · ${ex["gender"] ?? ""}';
-    return [
-      ZiWeiChartWidget(
-        palaces: palaces,
-        centerInfo: center,
-        accent: accent,
-      ),
-      const SizedBox(height: 8),
-      Text(
-        '★ 命宫  ·  身 身宫  ·  限 当前大限  ·  年 流年命宫\n'
-        '金=主星  ·  蓝=吉星  ·  红=煞星  ·  禄权科忌 = 四化标',
-        textAlign: TextAlign.center,
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-          height: 1.6,
         ),
       ),
     ];
@@ -1992,6 +2410,76 @@ class _InterpretCTA extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 天府双模切换器: 蒸馏极速 (单次剪枝互证) vs 天府大师 (多 Sub-Agent + 35 原子工具).
+class _TianfuModeSelector extends StatelessWidget {
+  const _TianfuModeSelector({
+    required this.mode,
+    required this.accent,
+    required this.onChanged,
+  });
+
+  final TianfuInferenceMode mode;
+  final Color accent;
+  final ValueChanged<TianfuInferenceMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            S.t('reading.tianfu_mode'),
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: accent,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SegmentedButton<TianfuInferenceMode>(
+            segments: [
+              ButtonSegment(
+                value: TianfuInferenceMode.distilled,
+                label: Text('⚡ ${TianfuInferenceMode.distilled.labelZh}'),
+              ),
+              ButtonSegment(
+                value: TianfuInferenceMode.harness,
+                label: Text('🧠 ${TianfuInferenceMode.harness.labelZh}'),
+              ),
+            ],
+            selected: {mode},
+            onSelectionChanged: (s) => onChanged(s.first),
+            showSelectedIcon: false,
+            style: ButtonStyle(
+              backgroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? accent.withValues(alpha: 0.25)
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            mode.subtitleZh,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 11.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

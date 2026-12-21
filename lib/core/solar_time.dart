@@ -127,3 +127,124 @@ SolarCorrection correctFromInputs({
   }
   return correctToSolarTime(clock, city);
 }
+
+const List<String> _hourZhiLabels = [
+  '子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥',
+];
+
+int _hourToZhiIndex(int hour) {
+  if (hour == 23 || hour == 0) return 0;
+  return (hour + 1) ~/ 2;
+}
+
+/// 跨时辰交界风险评估结果 (用于天府置信度校准与双时辰提示).
+class HourBoundaryRisk {
+  final bool hasRisk;
+  final String primaryZhi;
+  final String? alternateZhi;
+  final String reason;
+  final double confidencePenalty;
+
+  const HourBoundaryRisk({
+    required this.hasRisk,
+    required this.primaryZhi,
+    this.alternateZhi,
+    this.reason = '',
+    this.confidencePenalty = 0.0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'hasRisk': hasRisk,
+        'primaryZhi': primaryZhi,
+        if (alternateZhi != null) 'alternateZhi': alternateZhi,
+        'reason': reason,
+        'confidencePenalty': confidencePenalty,
+      };
+}
+
+/// 检测真太阳时修正跨时辰、距离奇点数交界 ±12 分钟内、或宽泛国名靠近交界的风险.
+HourBoundaryRisk checkHourBoundaryRisk({
+  required DateTime clockTime,
+  required SolarCorrection correction,
+  required String rawPlace,
+}) {
+  final rawZhiIdx = _hourToZhiIndex(clockTime.hour);
+  final eff = correction.corrected;
+  final effZhiIdx = _hourToZhiIndex(eff.hour);
+  final primaryZhi = _hourZhiLabels[effZhiIdx];
+
+  // 1. 钟表时间与真太阳时落在不同时辰
+  if (correction.applied && rawZhiIdx != effZhiIdx) {
+    final alt = _hourZhiLabels[rawZhiIdx];
+    return HourBoundaryRisk(
+      hasRisk: true,
+      primaryZhi: primaryZhi,
+      alternateZhi: alt,
+      reason:
+          '真太阳时修正 (${correction.offsetMinutes} 分钟) 跨越时辰交界：钟表属$alt时，真太阳时属$primaryZhi时。',
+      confidencePenalty: 0.10,
+    );
+  }
+
+  // 2. 距离奇数整点 (01:00/03:00/.../23:00) ±12 分钟内
+  final minsFromMidnight = eff.hour * 60 + eff.minute;
+  int minDist = 999;
+  int nearestBoundaryHour = 1;
+  for (var bh = 1; bh <= 25; bh += 2) {
+    final bMin = bh * 60;
+    final dist = (minsFromMidnight - bMin).abs();
+    if (dist < minDist) {
+      minDist = dist;
+      nearestBoundaryHour = bh % 24;
+    }
+  }
+  final dist23 = (minsFromMidnight - 23 * 60).abs();
+  final distWrap = (minsFromMidnight + 60).abs(); // 00:xx 距前日 23:00
+  if (dist23 < minDist) {
+    minDist = dist23;
+    nearestBoundaryHour = 23;
+  }
+  if (distWrap < minDist) {
+    minDist = distWrap;
+    nearestBoundaryHour = 23;
+  }
+
+  if (minDist <= 12) {
+    final before = eff.subtract(const Duration(minutes: 20));
+    final after = eff.add(const Duration(minutes: 20));
+    final zBefore = _hourZhiLabels[_hourToZhiIndex(before.hour)];
+    final zAfter = _hourZhiLabels[_hourToZhiIndex(after.hour)];
+    final alt = zBefore != primaryZhi ? zBefore : zAfter;
+    return HourBoundaryRisk(
+      hasRisk: true,
+      primaryZhi: primaryZhi,
+      alternateZhi: alt,
+      reason:
+          '出生时间距 $nearestBoundaryHour:00 时辰交界仅 $minDist 分钟，存在跨入$alt时的可能。',
+      confidencePenalty: 0.08,
+    );
+  }
+
+  // 3. 宽泛国名/区域未做经度修正，且处于某时辰前 30 分钟或后 30 分钟
+  final lowPlace = rawPlace.trim().toLowerCase();
+  const broadRegions = {'usa', 'malaysia', '中国', '大陆', '美国', '马来西亚', '台湾', '广东'};
+  if (!correction.applied && broadRegions.contains(lowPlace) && minDist <= 35) {
+    final altIdx = (eff.hour % 2 == 1)
+        ? (effZhiIdx + 11) % 12
+        : (effZhiIdx + 1) % 12;
+    return HourBoundaryRisk(
+      hasRisk: true,
+      primaryZhi: primaryZhi,
+      alternateZhi: _hourZhiLabels[altIdx],
+      reason:
+          '出生地仅精确到「$rawPlace」未作经度修正，若真太阳时偏移超过 $minDist 分钟可能跨入${_hourZhiLabels[altIdx]}时。',
+      confidencePenalty: 0.06,
+    );
+  }
+
+  return HourBoundaryRisk(
+    hasRisk: false,
+    primaryZhi: primaryZhi,
+    reason: '时辰落点居中，无明显交界漂移风险。',
+  );
+}

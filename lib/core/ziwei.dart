@@ -20,6 +20,7 @@
 import 'package:lunar/lunar.dart';
 import 'divination.dart';
 import 'solar_time.dart';
+import 'ziwei_rules.dart';
 
 // 天干: 0=甲 1=乙 2=丙 3=丁 4=戊 5=己 6=庚 7=辛 8=壬 9=癸
 const _ganNames = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
@@ -258,11 +259,11 @@ List<_StarPlacement> _ziWeiSystem(int z) {
   ];
 }
 
-/// 天府 = (12 - 紫微) mod 12.
+/// 天府与紫微关于寅(2)-申(8)轴对称: 天府 = (4 - 紫微) mod 12.
 /// 天府系 8 主星: 天府, 太阴, 贪狼, 巨门, 天相, 天梁, 七杀, 破军.
 /// 相对天府 offset: 0  +1  +2  +3  +4  +5  +6  +10
 List<_StarPlacement> _tianFuSystem(int z) {
-  final t = ((12 - z) % 12 + 12) % 12;
+  final t = ((4 - z) % 12 + 12) % 12;
   int mod(int x) => ((x % 12) + 12) % 12;
   return [
     _StarPlacement('天府', t),
@@ -382,16 +383,43 @@ class ZiWeiEngine extends DivinationEngine {
     final minute = eff.minute;
 
     // 阳历 → 阴历 (用修正后的真太阳时)
-    final solar = Solar.fromYmdHms(y, mo, d, hour, minute, 0);
+    // 紫微斗数三大历法边界 (对齐 iztro / 中州与三合标准):
+    //   1. 晚子时 (23:00-23:59) 换日安星: 推进 1 小时取次日农历年月日, 时支仍为子(0);
+    //   2. 年干支以农历正月初一换年 (`getYearInGanZhi()`), 而非八字立春换年;
+    //   3. 闰月十五日分界法: 闰月 16 日起作下月安命身宫.
+    final isLateZi = hour == 23;
+    final ziweiDt = isLateZi
+        ? DateTime(y, mo, d, hour, minute).add(const Duration(hours: 1))
+        : DateTime(y, mo, d, hour, minute);
+    final solar = Solar.fromYmdHms(
+      ziweiDt.year,
+      ziweiDt.month,
+      ziweiDt.day,
+      ziweiDt.hour,
+      ziweiDt.minute,
+      0,
+    );
     final lunar = solar.getLunar();
-    final lunarMonth = lunar.getMonth().abs(); // 闰月用绝对值
+    final rawLunarMonth = lunar.getMonth();
+    final isLeapMonth = rawLunarMonth < 0;
     final lunarDay = lunar.getDay();
+    final lunarMonth = (isLeapMonth && lunarDay > 15)
+        ? (rawLunarMonth.abs() % 12) + 1
+        : rawLunarMonth.abs();
     final hourZhi = _hourToZhi(hour);
 
-    // 年柱
-    final yearGz = lunar.getEightChar().getYear();
+    // 紫微年柱 (正月初一换年) + 留存八字立春年柱备查
+    final yearGz = lunar.getYearInGanZhi();
+    final baziYearGz =
+        Solar.fromYmdHms(y, mo, d, hour, minute, 0).getLunar().getEightChar().getYear();
     final yearGanCh = yearGz.substring(0, 1);
     final yearGan = _ganNames.indexOf(yearGanCh);
+
+    final boundaryRisk = checkHourBoundaryRisk(
+      clockTime: DateTime(yIn, moIn, dIn, hourIn, minuteIn),
+      correction: correction,
+      rawPlace: birthplace,
+    );
 
     // 命宫 / 身宫
     final mingZhi = _mingPalaceZhi(lunarMonth, hourZhi);
@@ -434,6 +462,26 @@ class ZiWeiEngine extends DivinationEngine {
       _StarPlacement('地劫', _diJieZhi(hourZhi)),
     ];
 
+    // 常用辅杂曜 (禄存/天马/红鸾/天喜/天刑/天姚 — 对齐专业紫微命盘视图, 不改变主星/六吉/六煞校验结构)
+    final tianMaZhi = switch (yearZhi) {
+      8 || 0 || 4 => 2, // 申子辰马在寅
+      2 || 6 || 10 => 8, // 寅午戌马在申
+      5 || 9 || 1 => 11, // 巳酉丑马在亥
+      _ => 5, // 亥卯未马在巳
+    };
+    final hongLuanZhi = ((3 - yearZhi) % 12 + 12) % 12;
+    final tianXiZhi = (hongLuanZhi + 6) % 12;
+    final tianXingZhi = (9 + lunarMonth - 1) % 12;
+    final tianYaoZhi = (1 + lunarMonth - 1) % 12;
+    final minorStars = <_StarPlacement>[
+      _StarPlacement('禄存', _luCunByGan[yearGan]!),
+      _StarPlacement('天马', tianMaZhi),
+      _StarPlacement('红鸾', hongLuanZhi),
+      _StarPlacement('天喜', tianXiZhi),
+      _StarPlacement('天刑', tianXingZhi),
+      _StarPlacement('天姚', tianYaoZhi),
+    ];
+
     // 四化: 把后缀加到对应主星名后. 例如 "紫微" → "紫微科" (壬年生人).
     final siHua = _siHuaTable[yearGan];
     final siHuaMap = <String, String>{
@@ -463,14 +511,38 @@ class ZiWeiEngine extends DivinationEngine {
       final badHere = badStars.where((s) => s.zhi == palaceZhi)
           .map((s) => s.name)
           .toList();
+      final minorHere = minorStars
+          .where((s) => s.zhi == palaceZhi)
+          .map((s) => s.name)
+          .toList();
+      final oppZhi = (palaceZhi + 6) % 12;
+      final oppGan = _mingPalaceGan(yearGan, oppZhi);
+      final pureStarsHere = <String>[
+        ...mainStars.where((s) => s.zhi == palaceZhi).map((s) => s.name),
+        ...luckyStars.where((s) => s.zhi == palaceZhi).map((s) => s.name),
+      ];
+      final qinTian = ZiWeiRuleEngine.computePalaceQinTianTags(
+        yearGanIdx: yearGan,
+        palaceGanIdx: palaceGan,
+        oppositeGanIdx: oppGan,
+        pureStarsHere: pureStarsHere,
+      );
       palaces.add({
         'name': palaceName,
         'zhi': _zhiNames[palaceZhi],
         'gan': _ganNames[palaceGan],
         'ganZhi': '${_ganNames[palaceGan]}${_zhiNames[palaceZhi]}',
         'stars': mainHere,
+        'starBrightness': {
+          for (final s in mainHere)
+            s: ZiWeiRuleEngine.starBrightness(s, _zhiNames[palaceZhi]),
+        },
         'luckyStars': luckyHere,
         'badStars': badHere,
+        'minorStars': minorHere,
+        'natalSiHua': qinTian['natalSiHua'],
+        'liXinSiHua': qinTian['liXinSiHua'],
+        'xiangXinSiHua': qinTian['xiangXinSiHua'],
         'isMing': i == 0,
         'isShen': palaceZhi == shenZhi,
       });
@@ -528,27 +600,31 @@ class ZiWeiEngine extends DivinationEngine {
         ? _zhiNames[(mingZhi + currentDaXianIdx) % 12]
         : _zhiNames[((mingZhi - currentDaXianIdx) % 12 + 12) % 12];
 
-    // 在每个 palace 上加 isCurrentDaXian / isLiuNian 标记
+    // 在每个 palace 上加 isCurrentDaXian / isLiuNian / daXianRange 标记
+    final daXianRangeByZhi = <String, String>{
+      for (final d in daXian)
+        d['zhi'] as String: '${d['startAge']}-${d['endAge']}',
+    };
     for (final p in palaces) {
       final zhi = p['zhi'] as String;
       p['isCurrentDaXian'] = zhi == currentDaXianZhi;
       p['isLiuNian'] = zhi == liuNianZhi;
+      p['daXianRange'] = daXianRangeByZhi[zhi] ?? '';
     }
 
-    return DivinationResult(
-      engineId: id,
-      engineName: nameZh,
-      variantKey: variantKey,
-      variantName: variantName,
-      items: items,
-      extras: {
+    final resultExtras = <String, dynamic>{
         'birthdate': birthdate,
         'birthtime': birthtime,
         'birthplace': birthplace,
         'gender': gender,
         'focus': variantName,
         'lunarDate': '${lunar.getYearInChinese()}年 ${lunar.getMonthInChinese()}月 ${lunar.getDayInChinese()}',
+        'lunarBirthYear': lunar.getYear(),
+        'isLateZi': isLateZi,
+        'isLeapMonth': isLeapMonth,
         'yearGanZhi': yearGz,
+        'baziYearGanZhi': baziYearGz,
+        'boundaryRisk': boundaryRisk.toJson(),
         'mingPalace': mingGanZhi,
         'shenPalaceZhi': _zhiNames[shenZhi],
         'bureau': bureauName,
@@ -575,7 +651,16 @@ class ZiWeiEngine extends DivinationEngine {
               '${eff.hour.toString().padLeft(2, "0")}:'
               '${eff.minute.toString().padLeft(2, "0")}',
         },
-      },
+      };
+    resultExtras['patterns'] = ZiWeiRuleEngine.detectPatterns(resultExtras);
+
+    return DivinationResult(
+      engineId: id,
+      engineName: nameZh,
+      variantKey: variantKey,
+      variantName: variantName,
+      items: items,
+      extras: resultExtras,
     );
   }
 
