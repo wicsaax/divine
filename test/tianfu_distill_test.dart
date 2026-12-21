@@ -3,21 +3,39 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:divine/core/astrology.dart';
 import 'package:divine/core/bazi.dart';
 import 'package:divine/core/bazi_rules.dart';
+import 'package:divine/core/biblio.dart';
+import 'package:divine/core/divination.dart';
+import 'package:divine/core/dream.dart';
+import 'package:divine/core/generic.dart';
+import 'package:divine/core/geomancy.dart';
+import 'package:divine/core/horoscope.dart';
+import 'package:divine/core/iching.dart';
+import 'package:divine/core/lenormand.dart';
+import 'package:divine/core/maya.dart';
+import 'package:divine/core/numerology.dart';
+import 'package:divine/core/ogham.dart';
+import 'package:divine/core/plum.dart';
 import 'package:divine/core/qimen.dart';
+import 'package:divine/core/runes.dart';
 import 'package:divine/core/solar_time.dart';
+import 'package:divine/core/tarot.dart';
 import 'package:divine/core/tianfu_engine.dart';
+import 'package:divine/core/yesno.dart';
 import 'package:divine/core/ziwei.dart';
 import 'package:divine/core/ziwei_rules.dart';
-import 'package:divine/llm/protocol.dart';
+import 'package:divine/llm/config.dart';
 import 'package:divine/storage/history.dart';
 import 'package:divine/tianfu/atomic_tools.dart';
 import 'package:divine/tianfu/confidence.dart';
 import 'package:divine/tianfu/distilled_prompt.dart';
 import 'package:divine/tianfu/models.dart';
 import 'package:divine/tianfu/rule_pruner.dart';
+import 'package:divine/ui/screens/home_screen.dart';
 import 'package:divine/ui/widgets/qimen_chart_widget.dart';
 import 'package:divine/ui/widgets/tianfu_trace_panel.dart';
 import 'package:divine/ui/widgets/tianfu_tri_chart_widget.dart';
@@ -968,6 +986,80 @@ void main() {
       expect(find.textContaining('思考了 42 秒'), findsOneWidget);
       expect(find.text('己亥大运干支十神配置'), findsOneWidget);
       expect(find.text('2027流年命宫星曜及大限层级'), findsOneWidget);
+    });
+
+    test('v1.0.0 重构命名清理与 HomeOS 内置代理配置校验', () {
+      expect(TianfuInferenceMode.harness.labelZh, '深度推演');
+      expect(TianfuInferenceMode.distilled.labelZh, '极速合参');
+      expect(TianfuEngine().nameZh.contains('天府'), isFalse);
+
+      final proxyCfg = LLMConnectionOptions(
+        endpoint: '/app/divine/api/v1',
+        model: defaultDeepSeekModel,
+        apiKey: homeOsProxyApiKey,
+      );
+      expect(proxyCfg.isHomeOsProxy, isTrue);
+      expect(proxyCfg.isReady, isTrue);
+      expect(proxyCfg.maskedKey, contains('HomeOS'));
+    });
+
+    testWidgets('v1.0.0 重构主工作台与「其他占卜」15 种非重叠工具聚合验收',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      for (final e in <DivinationEngine>[
+        TianfuEngine(),
+        TarotEngine(),
+        LenormandEngine(),
+        IChingEngine(),
+        PlumBlossomEngine(),
+        HoroscopeEngine(),
+        BaziEngine(),
+        ZiWeiEngine(),
+        QiMenEngine(),
+        AstrologyEngine(),
+        NumerologyEngine(),
+        RunesEngine(),
+        OghamEngine(),
+        GeomancyEngine(),
+        MayaTzolkinEngine(),
+        BiblioEngine(),
+        DreamEngine(),
+        YesNoEngine(),
+        GenericEngine(),
+      ]) {
+        DivinationRegistry.register(e);
+      }
+
+      // 宽屏模式（HomeOS 桌面端）直接呈现三栏对话+实时命盘工作台，且零撞名字样
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(config: LLMConfig()),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('divine'), findsWidgets);
+      expect(find.text('其他占卜'), findsWidgets);
+      expect(find.text('紫微斗数'), findsOneWidget);
+      expect(find.text('八字奇门'), findsOneWidget);
+      expect(find.text('分析报告'), findsOneWidget);
+      expect(find.text('深度推演'), findsOneWidget);
+      expect(find.text('极速合参'), findsOneWidget);
+      expect(find.textContaining('天府'), findsNothing);
+
+      // 进入「其他占卜」应收纳非重叠的 15 种工具（含是否占卜/塔罗），绝不重复八字/紫微/奇门
+      await tester.tap(find.text('其他占卜').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('15 种'), findsOneWidget);
+      expect(find.text('是否占卜'), findsOneWidget);
+      expect(find.text('解梦'), findsOneWidget);
+      expect(find.text('八字'), findsNothing);
+      expect(find.text('紫微斗数'), findsNothing);
+      expect(find.text('奇门遁甲'), findsNothing);
     });
   });
 }

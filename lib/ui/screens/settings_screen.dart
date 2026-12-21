@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -301,13 +302,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 8),
             Wrap(
               spacing: 8, runSpacing: 8,
-              children: presets
-                  .map((p) => _PresetChip(
-                        preset: p,
-                        selected: _endpointCtl.text == p.endpoint && _modelCtl.text == p.model,
-                        onTap: () => _applyPreset(p),
-                      ))
-                  .toList(),
+              children: [
+                if (kIsWeb && Uri.base.path.startsWith('/app/divine'))
+                  ChoiceChip(
+                    label: const Text('HomeOS 内置 DeepSeek (免 Key)'),
+                    selected: _keyCtl.text.trim() == homeOsProxyApiKey,
+                    onSelected: (_) {
+                      setState(() {
+                        _endpointCtl.text =
+                            Uri.base.resolve('/app/divine/api/v1').toString();
+                        _modelCtl.text = defaultDeepSeekModel;
+                        _keyCtl.text = homeOsProxyApiKey;
+                        _maxTokCtl.text = '$defaultMaxTokens';
+                        _reasoningEffort = ReasoningEffort.auto;
+                        _testResultOk = null;
+                        _testResultErr = null;
+                      });
+                    },
+                  ),
+                ...presets.map((p) => _PresetChip(
+                      preset: p,
+                      selected: _endpointCtl.text == p.endpoint &&
+                          _modelCtl.text == p.model &&
+                          _keyCtl.text.trim() != homeOsProxyApiKey,
+                      onTap: () {
+                        if (_keyCtl.text.trim() == homeOsProxyApiKey) {
+                          _keyCtl.clear();
+                        }
+                        _applyPreset(p);
+                      },
+                    )),
+              ],
             ),
             const SizedBox(height: 20),
 
@@ -543,35 +568,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 默认占卜方式
             const SizedBox(height: 8),
             DropdownButtonFormField<String?>(
-              initialValue: settings.defaultEngine,
+              initialValue: (settings.defaultEngine != null &&
+                      const {'tianfu', 'bazi', 'ziwei', 'qimen'}
+                          .contains(settings.defaultEngine))
+                  ? null
+                  : settings.defaultEngine,
               decoration: const InputDecoration(
-                labelText: '默认占卜方式 (启动直接打开)',
+                labelText: '启动默认页面',
                 border: OutlineInputBorder(),
               ),
               items: [
-                const DropdownMenuItem<String?>(value: null, child: Text('(无, 显示首页)')),
+                const DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('默认：三式合参主工作台（推荐）'),
+                ),
                 for (final e in engines)
-                  DropdownMenuItem<String?>(
-                    value: e.id,
-                    child: Text('${e.emoji} ${e.nameZh}'),
-                  ),
+                  if (!const {'tianfu', 'bazi', 'ziwei', 'qimen'}
+                      .contains(e.id))
+                    DropdownMenuItem<String?>(
+                      value: e.id,
+                      child: Text('其他占卜 · ${e.emoji} ${e.nameZh}'),
+                    ),
               ],
               onChanged: settings.setDefaultEngine,
             ),
             const SizedBox(height: 16),
 
-            // 默认天府推演模式
+            // 默认推演模式
             _row(theme, S.t('settings.tianfu_mode')),
             _choiceRow([
-              (
-                '⚡ ${TianfuInferenceMode.distilled.labelZh}',
-                settings.tianfuMode == TianfuInferenceMode.distilled,
-                () => settings.setTianfuMode(TianfuInferenceMode.distilled),
-              ),
               (
                 '🧠 ${TianfuInferenceMode.harness.labelZh}',
                 settings.tianfuMode == TianfuInferenceMode.harness,
                 () => settings.setTianfuMode(TianfuInferenceMode.harness),
+              ),
+              (
+                '⚡ ${TianfuInferenceMode.distilled.labelZh}',
+                settings.tianfuMode == TianfuInferenceMode.distilled,
+                () => settings.setTianfuMode(TianfuInferenceMode.distilled),
               ),
             ]),
             Padding(

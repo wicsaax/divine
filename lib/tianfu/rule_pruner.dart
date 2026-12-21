@@ -56,7 +56,7 @@ class PrunedFeaturePack {
   /// 渲染为高信噪比、结构紧凑的工程化上下文 (供模式 2 蒸馏单次调用或模式 1 回退包使用).
   String toCompactContext() {
     final buf = StringBuffer();
-    buf.writeln('=== 天府确定性预计算与规则剪枝特征包 ===');
+    buf.writeln('=== 确定性预计算与规则剪枝特征包 ===');
     buf.writeln('识别主题: ${intent.topic}'
         '${intent.targetYears.isNotEmpty ? "  ·  锁定目标年份: ${intent.targetYears.join(", ")}" : ""}');
     if (boundaryWarning != null && boundaryWarning!.isNotEmpty) {

@@ -16,6 +16,7 @@ const _kStreaming = 'app_streaming';
 const _kSaveHistory = 'app_save_history';
 const _kDefaultEngine = 'app_default_engine';
 const _kTianfuMode = 'app_tianfu_mode';
+const _kActiveProfileId = 'app_active_profile_id';
 
 enum AppThemeMode { system, light, dark }
 
@@ -38,7 +39,8 @@ class AppSettings extends ChangeNotifier {
   bool _streaming = true;                  // 流式输出
   bool _saveHistory = true;                // 自动存历史
   String? _defaultEngine;                  // 启动时默认引擎 id
-  TianfuInferenceMode _tianfuMode = TianfuInferenceMode.distilled;
+  TianfuInferenceMode _tianfuMode = TianfuInferenceMode.harness;
+  String? _activeProfileId;
 
   String get locale => _locale;
   AppThemeMode get themeMode => _themeMode;
@@ -49,6 +51,7 @@ class AppSettings extends ChangeNotifier {
   bool get saveHistory => _saveHistory;
   String? get defaultEngine => _defaultEngine;
   TianfuInferenceMode get tianfuMode => _tianfuMode;
+  String? get activeProfileId => _activeProfileId;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -61,7 +64,11 @@ class AppSettings extends ChangeNotifier {
     _streaming = prefs.getBool(_kStreaming) ?? true;
     _saveHistory = prefs.getBool(_kSaveHistory) ?? true;
     _defaultEngine = prefs.getString(_kDefaultEngine);
-    _tianfuMode = TianfuInferenceMode.fromStorage(prefs.getString(_kTianfuMode));
+    final rawMode = prefs.getString(_kTianfuMode);
+    _tianfuMode = rawMode == null
+        ? TianfuInferenceMode.harness
+        : TianfuInferenceMode.fromStorage(rawMode);
+    _activeProfileId = prefs.getString(_kActiveProfileId);
     notifyListeners();
   }
 
@@ -133,6 +140,18 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setActiveProfileId(String? v) async {
+    if (v == _activeProfileId) return;
+    _activeProfileId = v;
+    final prefs = await SharedPreferences.getInstance();
+    if (v == null || v.isEmpty) {
+      await prefs.remove(_kActiveProfileId);
+    } else {
+      await prefs.setString(_kActiveProfileId, v);
+    }
+    notifyListeners();
+  }
+
   /// 清空全部 App 偏好 + 占卜历史 + 档案 + LLM 配置.
   /// 谨慎调用, UI 上必须二次确认.
   Future<void> wipeAll() async {
@@ -145,7 +164,8 @@ class AppSettings extends ChangeNotifier {
     _streaming = true;
     _saveHistory = true;
     _defaultEngine = null;
-    _tianfuMode = TianfuInferenceMode.distilled;
+    _tianfuMode = TianfuInferenceMode.harness;
+    _activeProfileId = null;
     notifyListeners();
   }
 }

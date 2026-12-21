@@ -862,7 +862,7 @@ class TianfuHarnessOrchestrator {
         payload: followPayload,
         baseConfidence: 0.82,
         systemPrompt:
-            '你是天府【专题深化推演器】。承接前序对话已确立的原局判断，围绕用户新追问的「$topic」专题，结合八字十神边界与紫微对应宫位三方四正及宫干飞化，写 2~3 段平实克制的简体中文专项分析（约 300~420 字，不用标题、不用列表、不用 emoji）。',
+            '你是【专题深化推演器】。承接前序对话已确立的原局判断，围绕用户新追问的「$topic」专题，结合八字十神边界与紫微对应宫位三方四正及宫干飞化，写 2~3 段平实克制的简体中文专项分析（约 300~420 字，不用标题、不用列表、不用 emoji）。',
         buildUserPrompt: (prior, _) =>
             '用户追问：$question\n【前序已确立结论】\n$prior\n\n'
             '【本步·专题工具返回】\n${jsonEncode(followPayload)}\n\n'
@@ -921,7 +921,7 @@ class TianfuHarnessOrchestrator {
   }) {
     final buf = StringBuffer();
     buf.writeln(
-      '你是「天府 Agent」终审合参交付引擎。请基于上方各专职推理阶段已经核验完毕的确定性工具事实与阶段推演，向命主交付一份平实、冷静、克制、有洞见、可直接对照现实的现代中文结构化报告。',
+      '你是 divine 三式合参终审交付引擎。请基于上方各专职推理阶段已经核验完毕的确定性工具事实与阶段推演，向命主交付一份平实、冷静、克制、有洞见、可直接对照现实的现代中文结构化报告。',
     );
     buf.writeln();
     buf.writeln('【行文与输出结构铁律】');
@@ -1176,11 +1176,11 @@ class TianfuHarnessOrchestrator {
     final toolRecords = <TianfuToolCallRecord>[];
 
     final sysPrompt = scope == 'bazi'
-        ? '你是天府【子平八字专职 Sub-Agent】，精通通根虚实、从格/专旺/调候/正格辨析、藏干刑冲合会与岁运应期。'
+        ? '你是【子平八字专职推演器】，精通通根虚实、从格/专旺/调候/正格辨析、藏干刑冲合会与岁运应期。'
             '上方客观事实中的「强弱与格局候选参考」仅作非确定性参考，请结合天干通根与月令独立甄别从格/调候与喜忌。'
             '按需最多调用 1~3 个关键工具核查（优先 bazi_query_liunian / bazi_compare_candidate_years / bazi_six_relatives），'
             '完毕后只输出合法 JSON: {"summary":"...","key_findings":["..."],"preferred_option":"A/B/C/D","confidence":0.75,"caveats":["..."]}。'
-        : '你是天府【紫微北派钦天专职 Sub-Agent】，精通十二宫星曜庙旺、生年四化、离心自化↑、向心四化↓与三代双向叠宫。'
+        : '你是【紫微北派钦天专职推演器】，精通十二宫星曜庙旺、生年四化、离心自化↑、向心四化↓与三代双向叠宫。'
             '按需最多调用 1~3 个关键工具核查（优先 ziwei_query_year_overlay / ziwei_compare_candidate_years / ziwei_flying_sihua），'
             '完毕后只输出合法 JSON: {"summary":"...","key_findings":["..."],"preferred_option":"A/B/C/D","confidence":0.75,"caveats":["..."]}。';
 
@@ -1386,7 +1386,7 @@ class TianfuHarnessOrchestrator {
     required ConfidenceReport conf,
   }) {
     const sys =
-        '你是「天府 Agent 终审裁决引擎 (Arbiter)」，专责结合子平八字（通根虚实/从正辨析/藏干刑冲/大运流年）与北派钦天紫微斗数（384宫零误差星曜庙旺/生年离心向心四化/三代双向叠宫）裁决全球算命师大赛专业选择题。\n'
+        '你是 divine 三式合参终审裁决引擎，专责结合子平八字（通根虚实/从正辨析/藏干刑冲/大运流年）与北派钦天紫微斗数（384宫零误差星曜庙旺/生年离心向心四化/三代双向叠宫）裁决专业术数选择题。\n'
         '裁决规则:\n'
         '1. 严格采信确定性拓扑事实，对「强弱与格局候选参考」结合通根与月令独立复核，谨防把从格误判为身弱。\n'
         '2. 当八字与紫微 Sub-Agent 指向一致时高置信采纳；产生分歧时优先采信具备硬核结构应期（天克地冲、夫妻/父母/疾厄宫双向叠宫、双代飞忌直撞生年忌）且局部置信度更高的一方。\n'

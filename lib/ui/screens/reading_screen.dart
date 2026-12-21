@@ -419,7 +419,7 @@ class _ReadingScreenState extends State<ReadingScreen> {
         _streaming = true;
         _streamingText = '';
         _streamingReasoning = '';
-        _streamingStatus = '正在启动天府渐进式推演引擎…';
+        _streamingStatus = '正在启动分阶段命理推演引擎…';
         _streamingTrace = null;
         _error = null;
       });

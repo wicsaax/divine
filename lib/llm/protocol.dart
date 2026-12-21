@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 
 const String defaultDeepSeekEndpoint = 'https://api.deepseek.com/v1';
 const String defaultDeepSeekModel = 'deepseek-flash';
+const String homeOsProxyApiKey = 'homeos-builtin';
 const int defaultMaxTokens = 8192;
 
 const Set<String> _legacyDeepSeekFlashModels = {
@@ -84,12 +85,17 @@ class LLMConnectionOptions {
     this.reasoningEffort = ReasoningEffort.auto,
   });
 
+  bool get isHomeOsProxy => apiKey == homeOsProxyApiKey;
+
   bool get isReady =>
-      apiKey.isNotEmpty && endpoint.isNotEmpty && model.isNotEmpty;
+      (apiKey.isNotEmpty || isHomeOsProxy) &&
+      endpoint.isNotEmpty &&
+      model.isNotEmpty;
 
   bool get isDeepSeek => isDeepSeekConfig(endpoint, model);
 
   String get maskedKey {
+    if (isHomeOsProxy) return '(HomeOS 内置代理)';
     if (apiKey.isEmpty) return '(未设置)';
     if (apiKey.length <= 8) return '*' * apiKey.length;
     return '${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}';
@@ -360,9 +366,9 @@ class LLMProtocol {
     if (!cfg.isReady) {
       throw LLMException('LLM 还未配置, 请先完成配置.');
     }
-    final url = Uri.parse(
-      '${cfg.endpoint.replaceAll(RegExp(r'/+$'), '')}/chat/completions',
-    );
+    final rawUrl =
+        '${cfg.endpoint.replaceAll(RegExp(r'/+$'), '')}/chat/completions';
+    final url = rawUrl.startsWith('/') ? Uri.base.resolve(rawUrl) : Uri.parse(rawUrl);
     final body = jsonEncode(buildRequestBody(
       cfg,
       messages,
@@ -376,14 +382,17 @@ class LLMProtocol {
 
     final ownClient = httpClient == null;
     final client = httpClient ?? http.Client();
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+    };
+    if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${cfg.apiKey}';
+    }
     try {
       final resp = await client
           .post(
             url,
-            headers: {
-              'Authorization': 'Bearer ${cfg.apiKey}',
-              'Content-Type': 'application/json',
-            },
+            headers: headers,
             body: body,
           )
           .timeout(timeout);
@@ -412,9 +421,9 @@ class LLMProtocol {
     if (!cfg.isReady) {
       throw LLMException('LLM 还未配置, 请先到「设置」完成配置.');
     }
-    final url = Uri.parse(
-      '${cfg.endpoint.replaceAll(RegExp(r'/+$'), '')}/chat/completions',
-    );
+    final rawUrl =
+        '${cfg.endpoint.replaceAll(RegExp(r'/+$'), '')}/chat/completions';
+    final url = rawUrl.startsWith('/') ? Uri.base.resolve(rawUrl) : Uri.parse(rawUrl);
     final body = jsonEncode(buildRequestBody(
       cfg,
       messages,
@@ -425,7 +434,9 @@ class LLMProtocol {
     ));
 
     final req = http.Request('POST', url);
-    req.headers['Authorization'] = 'Bearer ${cfg.apiKey}';
+    if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer ${cfg.apiKey}';
+    }
     req.headers['Content-Type'] = 'application/json';
     req.headers['Accept'] = 'text/event-stream';
     req.body = body;

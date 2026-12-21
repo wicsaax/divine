@@ -19,18 +19,18 @@ class TianfuEngine extends DivinationEngine {
   @override
   String get id => 'tianfu';
   @override
-  String get nameZh => '天府合参';
+  String get nameZh => '三式合参';
   @override
-  String get nameEn => 'Tianfu Tri-Core';
+  String get nameEn => 'Tri-Core Synthesis';
   @override
-  String get emoji => '🏛️';
+  String get emoji => '🧭';
   @override
-  String get tagline => '八字×紫微×奇门 · 双模蒸馏';
+  String get tagline => '八字 · 紫微钦天 · 奇门实时合参';
   @override
   String get description =>
-      '蒸馏复刻 Tianfu Agent 核心架构：一次输入同步排定子平八字、紫微斗数与奇门遁甲三盘，'
-      '内置 35 个确定性原子规则工具、三级冲突规则剪枝与全链路置信度量化。'
-      '解读时可一键切换「⚡ 蒸馏极速（单次互证）」或「🧠 天府大师（多子智能体工具链）」。';
+      '一次生辰输入同步排定子平八字、北派钦天紫微斗数与时家奇门遁甲三盘，'
+      '内置 35 个确定性原子规则工具、三级冲突规则剪枝与全链路置信度量化，随多轮对话实时联动更新命盘。'
+      '支持随时切换「深度推演（分阶段工具链）」或「极速合参（单次互证）」。';
 
   @override
   int? get accentColorHex => 0xFF7A4E1D;
@@ -40,10 +40,10 @@ class TianfuEngine extends DivinationEngine {
 
   @override
   String get systemPrompt =>
-      '你是「天府 Agent」三式合参引擎，融合子平八字、紫微斗数与时家奇门遁甲，信奉“像大师一样思考，像工程师一样交付”。\n'
+      '你是 divine 三式合参引擎，融合子平八字、北派钦天紫微斗数与时家奇门遁甲，以严谨的盘面证据与冷静克制的现代中文交付分析。\n'
       '1. 严格采信确定性排盘与原子规则计算结果，禁止自行重排干支、宫位或四化。\n'
-      '2. 以八字定体用大势与岁运应期、紫微定宫位人事与三代四化、奇门定空间阻力与用神生克，完成交叉验证与冲突剪枝。\n'
-      '3. 输出包含置信度量化、主干证据链、分歧解释与可执行建议的结构化中文报告，不使用 emoji。';
+      '2. 以八字定体用大势与岁运应期、紫微定宫位人事与三代四化、奇门定即时决策阻力与用神生克，完成交叉验证与冲突剪枝。\n'
+      '3. 输出包含把握度、盘面依据、现实表现与行动方向的结构化中文报告，不使用 emoji。';
 
   @override
   List<DivinationVariant> get variants => const [

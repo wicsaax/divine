@@ -21,6 +21,10 @@ class TianfuTriChartWidget extends StatefulWidget {
   final bool isModalSheet;
   final VoidCallback? onClose;
   final int? initialTab;
+  /// 可选：允许用户在命盘工作台内直接切换原局 / 指定流年（null 表示回到原局）。
+  final ValueChanged<int?>? onSelectYear;
+  /// 可选：允许用户一键以当前时间重起实时奇门盘。
+  final VoidCallback? onCastRealtimeQiMen;
 
   const TianfuTriChartWidget({
     super.key,
@@ -31,6 +35,8 @@ class TianfuTriChartWidget extends StatefulWidget {
     this.isModalSheet = false,
     this.onClose,
     this.initialTab,
+    this.onSelectYear,
+    this.onCastRealtimeQiMen,
   });
 
   @override
@@ -45,6 +51,14 @@ class _TianfuTriChartWidgetState extends State<TianfuTriChartWidget> {
   void initState() {
     super.initState();
     _tabIndex = widget.initialTab ?? _defaultTabForState();
+  }
+
+  @override
+  void didUpdateWidget(covariant TianfuTriChartWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != null && widget.initialTab != oldWidget.initialTab) {
+      _tabIndex = widget.initialTab!;
+    }
   }
 
   int _defaultTabForState() {
@@ -201,29 +215,43 @@ class _TianfuTriChartWidgetState extends State<TianfuTriChartWidget> {
             ],
           ),
         ),
-        // 实时状态动态同步条
-        if (live != null && live.badgeLabel.isNotEmpty)
+        // 实时状态动态同步条 + 交互式流年/即时奇门快捷栏
+        if ((live != null && live.badgeLabel.isNotEmpty) ||
+            widget.onSelectYear != null ||
+            widget.onCastRealtimeQiMen != null)
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 2),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _liveStatusPill(theme, live),
-                if (live.activeYear != null && live.activeLiuNianGz != null)
-                  _miniInfoChip(
-                    theme,
-                    '流年 ${live.activeYear} ${live.activeLiuNianGz}'
-                    '${live.activeDaYunGz != null ? ' · 大运 ${live.activeDaYunGz}' : ''}',
-                    const Color(0xFFB45309),
+                if (live != null && live.badgeLabel.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _liveStatusPill(theme, live),
+                      if (live.activeYear != null &&
+                          live.activeLiuNianGz != null)
+                        _miniInfoChip(
+                          theme,
+                          '流年 ${live.activeYear} ${live.activeLiuNianGz}'
+                          '${live.activeDaYunGz != null ? ' · 大运 ${live.activeDaYunGz}' : ''}',
+                          const Color(0xFFB45309),
+                        ),
+                      if (live.liveQiMenChart != null)
+                        _miniInfoChip(
+                          theme,
+                          '奇门实时盘 (${live.liveQiMenChart!['dunLabel'] ?? ''})',
+                          const Color(0xFF1F6E66),
+                        ),
+                    ],
                   ),
-                if (live.liveQiMenChart != null)
-                  _miniInfoChip(
-                    theme,
-                    '奇门已实时起局 (${live.liveQiMenChart!['dunLabel'] ?? ''})',
-                    const Color(0xFF1F6E66),
-                  ),
+                if ((widget.onSelectYear != null && bazi != null) ||
+                    widget.onCastRealtimeQiMen != null) ...[
+                  const SizedBox(height: 6),
+                  _buildInteractiveToolbar(theme, bazi != null, live),
+                ],
               ],
             ),
           ),
@@ -266,6 +294,103 @@ class _TianfuTriChartWidgetState extends State<TianfuTriChartWidget> {
       );
     }
     return body;
+  }
+
+  Widget _buildInteractiveToolbar(
+    ThemeData theme,
+    bool hasBazi,
+    TianfuLiveChartState? live,
+  ) {
+    final nowYear = DateTime.now().year;
+    final years = <int>[
+      for (int y = nowYear - 1; y <= nowYear + 4; y++) y,
+    ];
+    if (live?.activeYear != null && !years.contains(live!.activeYear!)) {
+      years.add(live.activeYear!);
+      years.sort();
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          if (widget.onSelectYear != null && hasBazi) ...[
+            _toolbarChip(
+              theme,
+              label: '原局',
+              selected: live?.activeYear == null,
+              color: widget.accent,
+              onTap: () => widget.onSelectYear!(null),
+            ),
+            const SizedBox(width: 5),
+            for (final y in years) ...[
+              _toolbarChip(
+                theme,
+                label: '$y',
+                selected: live?.activeYear == y,
+                color: const Color(0xFFB45309),
+                onTap: () => widget.onSelectYear!(y),
+              ),
+              const SizedBox(width: 5),
+            ],
+          ],
+          if (widget.onCastRealtimeQiMen != null)
+            _toolbarChip(
+              theme,
+              label: '即时起奇门',
+              icon: Icons.bolt_rounded,
+              selected: live?.liveQiMenChart != null,
+              color: const Color(0xFF1F6E66),
+              onTap: widget.onCastRealtimeQiMen!,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolbarChip(
+    ThemeData theme, {
+    required String label,
+    IconData? icon,
+    required bool selected,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? color.withValues(alpha: 0.16)
+              : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected
+                ? color.withValues(alpha: 0.55)
+                : theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 13, color: selected ? color : theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 3),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? color : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _liveStatusPill(ThemeData theme, TianfuLiveChartState live) {

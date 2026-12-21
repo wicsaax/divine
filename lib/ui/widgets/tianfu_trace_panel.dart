@@ -46,8 +46,8 @@ class _TianfuTracePanelState extends State<TianfuTracePanel> {
             : Colors.red.shade600);
 
     final modeBadge = t.mode == TianfuInferenceMode.harness
-        ? '天府大师'
-        : '蒸馏极速';
+        ? '深度推演'
+        : '极速合参';
     final durationLabel = t.formattedThinkingDuration;
     final headerText = widget.live
         ? '思考中 · 已调用 ${t.totalToolCalls} 项规则工具'
