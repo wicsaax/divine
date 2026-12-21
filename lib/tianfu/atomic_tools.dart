@@ -14,12 +14,33 @@ class TianfuToolRegistry {
   final Map<String, dynamic>? baziExtras;
   final Map<String, dynamic>? ziweiExtras;
   final Map<String, dynamic>? qimenExtras;
+  final String gender;
+  final DateTime? referenceTime;
 
-  const TianfuToolRegistry({
+  /// 运行期可由 Agent 主动调用 `qimen_cast_live_chart` 实时起出的当前问事奇门盘。
+  Map<String, dynamic>? _liveQiMenExtras;
+
+  TianfuToolRegistry({
     this.baziExtras,
     this.ziweiExtras,
     this.qimenExtras,
+    this.gender = '',
+    this.referenceTime,
   });
+
+  /// 当前生效的奇门盘（若 Agent 已实时起局则优先返回实时问事盘，否则返回原盘）。
+  Map<String, dynamic>? get activeQiMenExtras => _liveQiMenExtras ?? qimenExtras;
+
+  /// 是否已由 Agent 在本轮自主起出了新的实时问事奇门盘。
+  Map<String, dynamic>? get castLiveQiMenChart => _liveQiMenExtras;
+
+  /// 面向真·自主 Function Calling Agent 的高纯度工具集（覆盖八字/紫微钦天/奇门实时决策）。
+  /// 严格精简在 14~16 个高语义工具内，避免工具列表冗余导致模型选错。
+  List<Map<String, dynamic>> toolsForAutonomousAgent() => [
+        if (baziExtras != null) ..._baziProgressiveSchemas,
+        if (ziweiExtras != null) ..._ziweiProgressiveSchemas,
+        ..._qimenAutonomousSchemas,
+      ];
 
   /// 返回指定流派的 OpenAI `tools` JSON schema 列表.
   List<Map<String, dynamic>> toolsForScope(String scope) {
@@ -82,15 +103,21 @@ class TianfuToolRegistry {
         final from = args['from_palace']?.toString() ?? '命宫';
         return ('查询星曜', '$from宫干飞化与生年忌交汇');
       case 'qimen_cast_live_chart':
-        return ('排布命盘', '获取奇门盘');
+        return ('排布命盘', '获取实时奇门盘');
       case 'qimen_inspect_full_chart':
-        return ('查看全盘', '本周/当前整体气场与伏吟反吟状态');
+        return ('查看全盘', '当前整体气场与伏吟反吟状态');
       case 'qimen_decision_palaces':
-        return ('查询宫位', '事项用神宫与命主日干宫对照');
+        final q = (args['question']?.toString() ?? '').trim();
+        return ('查询宫位', q.isNotEmpty ? '定位「$q」用神宫与命主日干宫对照' : '事项用神宫与命主日干宫对照');
+      case 'qimen_palace_detail':
+        final pnum = args['palace_num']?.toString() ?? '';
+        return ('查询宫位', '洛书第 $pnum 宫星门神干与格局');
+      case 'qimen_palace_relation':
+        return ('对照宫位', '两宫五行生克与主客关系');
       case 'qimen_estimate_quantity':
         return ('查询工具', '奇门定数工具（值使内外盘与旺衰）');
       case 'qimen_scan_timing_window':
-        return ('查询时段', '应期范围（逐日马星逢冲与空亡填实）');
+        return ('查询时段', '定应期与未来 7 天逐日马星逢冲/空亡填实扫描');
       default:
         if (toolName.startsWith('bazi_')) return ('八字算子', toolName);
         if (toolName.startsWith('ziwei_')) return ('紫微算子', toolName);
@@ -382,8 +409,44 @@ class TianfuToolRegistry {
   // ======================= 奇门 11 个原子工具 =======================
 
   Map<String, dynamic> _executeQiMen(String name, Map<String, dynamic> args) {
-    final ex = qimenExtras;
-    if (ex == null) return {'error': '当前会话缺少奇门遁甲盘数据'};
+    if (name == 'qimen_cast_live_chart') {
+      final dtStr = args['datetime_iso']?.toString();
+      final dt = (dtStr != null && dtStr.trim().isNotEmpty
+              ? DateTime.tryParse(dtStr.trim())
+              : null) ??
+          referenceTime ??
+          DateTime.now();
+      final g = (args['gender']?.toString() ?? gender).trim();
+      final chart = QiMenRuleEngine.buildChart(
+        dateTime: dt,
+        gender: g,
+        isDestinyChart: false,
+      );
+      _liveQiMenExtras = chart;
+      return {
+        'status': 'ok',
+        'effectiveDateTime': chart['effectiveDateTime'],
+        'jieQi': chart['jieQi'],
+        'yuanName': chart['yuanName'],
+        'dunLabel': chart['dunLabel'],
+        'pillars': '${chart["yearGz"]} ${chart["monthGz"]} ${chart["dayGz"]} ${chart["hourGz"]}',
+        'dayGan': chart['dayGan'],
+        'hourGan': chart['hourGan'],
+        'xunShou': chart['xunShou'],
+        'zhiFuStar': chart['zhiFuStar'],
+        'zhiFuPalace': chart['zhiFuPalace'],
+        'zhiShiDoor': chart['zhiShiDoor'],
+        'zhiShiPalace': chart['zhiShiPalace'],
+        'hourVoidBranches': chart['hourVoidBranches'],
+        'horsePalace': chart['horsePalace'],
+        'globalPatterns': chart['globalPatterns'],
+      };
+    }
+
+    final ex = activeQiMenExtras;
+    if (ex == null) {
+      return {'error': '当前尚未起奇门盘，请先调用 qimen_cast_live_chart 起实时奇门盘'};
+    }
 
     switch (name) {
       case 'qimen_chart_overview':
@@ -482,6 +545,7 @@ class TianfuToolRegistry {
       case 'qimen_scan_timing_window':
         final refStr = args['reference_time']?.toString();
         final refDt = (refStr != null ? DateTime.tryParse(refStr) : null) ??
+            referenceTime ??
             DateTime.now();
         return QiMenRuleEngine.estimateTimingAndScanWindow(
           ex,
@@ -755,5 +819,63 @@ class TianfuToolRegistry {
     ),
     _fn('qimen_direction_and_timing', '提取奇门三吉门有利方位与驿马动态方向'),
     _fn('qimen_family_relatives', '查询年干(父母)、日干(自身)、时干(子女)落宫对照'),
+  ];
+
+  /// 面向真·自主 Agent 的时家奇门决策精简工具集（支持无生辰直接起实时局）。
+  static final List<Map<String, dynamic>> _qimenAutonomousSchemas = [
+    _fn(
+      'qimen_cast_live_chart',
+      '【排布命盘】按当前实时时间（或指定 ISO 时间）即时起时家转盘拆补奇门遁甲盘。每当用户问近期决策、本周/本月行动、休假/出行/面试/谈合作/找物/择日等具体事体时，应先调用此工具起实时盘。',
+      properties: {
+        'question': {'type': 'string', 'description': '用户所问的具体事体'},
+        'datetime_iso': {'type': 'string', 'description': '可选，指定起局时间 ISO8601 字符串，默认当前时刻'},
+      },
+      required: ['question'],
+    ),
+    _fn(
+      'qimen_inspect_full_chart',
+      '【查看全盘】检视当前奇门盘的整体气场、伏吟反吟状态、旬空与驿马位置',
+    ),
+    _fn(
+      'qimen_decision_palaces',
+      '【查询宫位与对照】按所问事项自动定位事项用神宫（如休假取休门、工作取开门、求财取生门、感情取六合）与命主日干宫的全部星门神干克应，并计算两宫五行生克与主客牵制关系',
+      properties: {
+        'question': {'type': 'string', 'description': '用户所问的具体决策问题'},
+      },
+      required: ['question'],
+    ),
+    _fn(
+      'qimen_palace_detail',
+      '【查询宫位】查询洛书指定宫号(1-9)的八神、九星、八门、天地盘奇仪、十干克应与击刑入墓门迫详情',
+      properties: {
+        'palace_num': {'type': 'integer', 'description': '洛书宫号 1..9'},
+      },
+      required: ['palace_num'],
+    ),
+    _fn(
+      'qimen_palace_relation',
+      '【对照宫位】计算奇门盘中任意两宫之间的五行生克比和与作用方向',
+      properties: {
+        'palace_a': {'type': 'integer', 'description': '宫号 A (1..9)'},
+        'palace_b': {'type': 'integer', 'description': '宫号 B (1..9)'},
+      },
+      required: ['palace_a', 'palace_b'],
+    ),
+    _fn(
+      'qimen_estimate_quantity',
+      '【查询工具·定数】依据值使门内外盘与旺衰计算事件量化天数/次数/数量参考区间（如休几天、持续多久）',
+      properties: {
+        'question': {'type': 'string', 'description': '涉及数量/天数的问题'},
+      },
+      required: ['question'],
+    ),
+    _fn(
+      'qimen_scan_timing_window',
+      '【查询工具·定应期与时段扫描】同时计算值使门定应期天数，并逐日扫描未来 7 天内的马星逢冲、时空/日空填实等具体命中日期与星期',
+      properties: {
+        'question': {'type': 'string', 'description': '涉及时间窗口/哪天开始的问题'},
+      },
+      required: ['question'],
+    ),
   ];
 }

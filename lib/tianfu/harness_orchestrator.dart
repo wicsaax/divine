@@ -1,24 +1,24 @@
-// 模式 1: 天府大师模块化渐进「推理即工具」编排器 (纯 Dart, 零 Flutter 依赖).
+// 模式 1: 真·自主 Function Calling 多轮 ReAct 推演编排器 (纯 Dart, 零 Flutter 依赖).
 //
-// 1:1 复刻 Tianfu Agent 的两大核心运行态 (对齐 MingLi-Bench 技术报告与真实推演轨迹):
-//   1) App 实时推演 (`runStream`, 支持首轮原局与多轮追问):
-//      把复杂命理推理拆解为彼此上下文隔离的「渐进式推理阶段 (TianfuThinkingStage)」:
-//      - 原局基础链: [分析流通] → [排布命盘(逐对干支)] → [检查命盘(清浊与病药喜忌)] (→ [紫微本命钦天])
-//      - 岁运/流年链 (追问若已有原局基线则直入本链):
-//        [查询大运(干支十神+原局合会害)] → [查询流年(干支十神+刑冲拱合)] → [查询星曜(流年命/官/财/夫三代叠宫)]
-//      每层先 <2ms 确定性执行该层全部细粒度原子工具、推送语义胶囊，再在隔离上下文中用专属领域规则流式推演本层结论,
-//      杜绝杂乱原始思考草稿污染视图与长链上下文过载，最后由合参终审输出克制、带认识论边界的正文.
-//   2) MingLi-Bench 选择题跑分 (`runComplete`, `benchmarkMode == true`):
-//      八字专职 Sub-Agent + 紫微北派钦天专职 Sub-Agent (关闭奇门干扰, 仅基于客观确定性拓扑事实, 绝不以武断分数锁死从格/调候)
-//      + 跨派 Arbiter 终审裁决 (`maxTokens: 8192`).
+// 核心运行态:
+//   1) App 端实时对话 (`runStream`, 支持首轮原局、多轮流年追问与实时奇门决策):
+//      - 不再由客户端用正则写死固定步骤；而是把 16 项确定性原子工具 Schema (`tools`)
+//        直接交给大模型做真正的 OpenAI Function Calling 多轮 ReAct 循环（最多 8 轮）。
+//      - 每轮由模型自主思考并决定调用哪些工具（支持单轮并发调用多个工具，或在看到工具返回
+//        发现冲突/超界后继续追调下一个工具），本地 Dart 规则引擎 <2ms 确定性执行并返回
+//        `role: "tool"` JSON 给模型继续推演。
+//      - 每次真实工具调用都会即时驱动实时命盘联动（如模型调用 `bazi_query_liunian(2027)`
+//        立刻展开 2027 丁未/己亥六列；调用 `qimen_cast_live_chart` 立刻切出实时奇门九宫）。
+//      - 当模型认为证据充分不再调用工具时，直接流式输出最终结构化报告。
+//   2) 评测选择题跑分 (`runComplete`, `benchmarkMode == true`):
+//      八字专职 Sub-Agent + 紫微北派钦天专职 Sub-Agent + 跨派 Arbiter 终审裁决。
 
 import 'dart:async';
 import 'dart:convert';
 
-import '../core/bazi_rules.dart';
+import 'package:http/http.dart' as http;
+
 import '../core/divination.dart';
-import '../core/qimen.dart';
-import '../core/ziwei_rules.dart';
 import '../llm/protocol.dart';
 import 'atomic_tools.dart';
 import 'confidence.dart';
@@ -38,36 +38,13 @@ class TianfuHarnessResult {
   });
 }
 
-class _StageBlueprint {
-  final String stageId;
-  final String stageTitle;
-  final String statusLabel;
-  final List<TianfuToolCallRecord> tools;
-  final Map<String, dynamic> payload;
-  final double baseConfidence;
-  final String systemPrompt;
-  final String Function(
-    String priorThesis,
-    Map<String, String> completedAnalyses,
-  ) buildUserPrompt;
-
-  const _StageBlueprint({
-    required this.stageId,
-    required this.stageTitle,
-    required this.statusLabel,
-    required this.tools,
-    required this.payload,
-    required this.baseConfidence,
-    required this.systemPrompt,
-    required this.buildUserPrompt,
-  });
-}
-
 class TianfuHarnessOrchestrator {
+  static const int maxAgentRounds = 8;
+  static const int maxToolCallsPerRound = 8;
   static const int maxSubAgentRounds = 2;
   static const int maxToolCallsPerSubAgent = 3;
 
-  /// App 端流式入口: 1:1 复刻 Tianfu Agent 的模块化渐进「推理即工具」体验, 完整支持首轮原局、岁运流年追问与实时奇门决策.
+  /// App 端实时流式入口: 真正的 OpenAI Function Calling ReAct 自主工具调用循环。
   static Stream<TianfuStreamEvent> runStream({
     required LLMConnectionOptions config,
     required DivinationResult result,
@@ -76,971 +53,484 @@ class TianfuHarnessOrchestrator {
     bool benchmarkMode = false,
     List<Map<String, String>> priorConversation = const [],
     DateTime? referenceDateTime,
+    http.Client? httpClient,
   }) async* {
     final sw = Stopwatch()..start();
     final refDt = referenceDateTime ?? DateTime.now();
-    yield TianfuStreamEvent.status('① 排定确定性命盘底盘，规划渐进推演阶段…');
+    yield TianfuStreamEvent.status('① 正在连接推演引擎并挂载本地确定性工具…');
 
     final charts = TianfuDistilledBuilder.extractCharts(result);
+    final ex = result.extras;
+    final gender = ((ex['gender'] as String?) ?? '').trim();
+    final timeKnown = ((ex['birthtime'] as String?) ?? '').trim().isNotEmpty ||
+        charts.ziwei != null ||
+        result.engineId == 'qimen';
+    final genderKnown = gender.isNotEmpty;
+
+    final registry = TianfuToolRegistry(
+      baziExtras: charts.bazi,
+      ziweiExtras: charts.ziwei,
+      qimenExtras: charts.qimen,
+      gender: gender,
+      referenceTime: refDt,
+    );
+    final agentTools = registry.toolsForAutonomousAgent();
+
+    // 仅作轻量边界检查与元数据初始化，不替代模型决策工具链
     final pack = RulePruner.buildPrunedFeaturePack(
       question: question,
       baziExtras: charts.bazi,
       ziweiExtras: charts.ziwei,
       qimenExtras: charts.qimen,
       fallbackFocus: result.variantName,
-      includeQiMen: !benchmarkMode,
+      includeQiMen: false,
       referenceYear: refDt.year,
     );
 
-    final ex = result.extras;
-    final timeKnown = ((ex['birthtime'] as String?) ?? '').trim().isNotEmpty ||
-        charts.ziwei != null ||
-        result.engineId == 'qimen';
-    final genderKnown = ((ex['gender'] as String?) ?? '').trim().isNotEmpty;
-
-    final assistantTurns = priorConversation
-        .where((m) =>
-            m['role'] == 'assistant' && (m['content'] ?? '').trim().length > 120)
-        .map((m) => (m['content'] ?? '').trim())
-        .toList();
-    final hasPriorNatalBaseline = assistantTurns.isNotEmpty;
-    final priorThesis = _summarizePriorThesis(assistantTurns);
-
-    final isRealtimeQiMen = !benchmarkMode &&
-        (pack.intent.isRealtimeQiMenDecision ||
-            (result.engineId == 'qimen' && result.variantKey == 'oracle'));
-
-    Map<String, dynamic>? liveQiMenChart;
-    Map<String, dynamic>? liveQiMenDecision;
-    if (isRealtimeQiMen) {
-      liveQiMenChart = (result.engineId == 'qimen' &&
-              !hasPriorNatalBaseline &&
-              charts.qimen != null)
-          ? charts.qimen
-          : QiMenRuleEngine.buildChart(
-              dateTime: refDt,
-              gender: (ex['gender'] as String?) ?? '',
-              isDestinyChart: false,
-            );
-      liveQiMenDecision =
-          QiMenRuleEngine.analyzeDecisionPalaces(liveQiMenChart!, question);
-    }
-
-    final includeQiMen = !benchmarkMode &&
-        (isRealtimeQiMen ||
-            (charts.qimen != null &&
-                (result.engineId == 'qimen' ||
-                    question.contains('奇门') ||
-                    question.contains('方位') ||
-                    question.contains('择吉'))));
-
-    final liveChartState = TianfuDistilledBuilder.buildLiveChartState(
-      baziExtras: charts.bazi,
-      ziweiExtras: charts.ziwei,
-      liveQiMenChart: liveQiMenChart,
-      qimenDecision: liveQiMenDecision,
-      activeYear: (!isRealtimeQiMen && pack.intent.targetYears.isNotEmpty)
-          ? pack.intent.targetYears.first
-          : null,
-      preferredTab: 'bazi_qimen',
-    );
-
-    final blueprints = isRealtimeQiMen && liveQiMenChart != null
-        ? _buildQiMenDecisionPlan(
-            qimen: liveQiMenChart,
-            decision: liveQiMenDecision!,
-            question: question,
-            referenceTime: refDt,
-          )
-        : _buildStagePlan(
-            result: result,
-            charts: charts,
-            pack: pack,
-            question: question,
-            hasPriorNatalBaseline: hasPriorNatalBaseline,
-            includeQiMen: includeQiMen,
-          );
-
     final stages = <TianfuThinkingStage>[];
-    final completedAnalyses = <String, String>{};
-    final stageConfidences = <double>[];
+    final calledYears = <int>{};
+    int? activeLiveYear;
+    Map<String, dynamic>? activeLiveQiMen;
+    Map<String, dynamic>? activeQiMenDecision;
+    var preferredTab = charts.bazi != null || charts.qimen != null
+        ? 'bazi_qimen'
+        : 'ziwei';
 
-    TianfuHarnessTrace snapshotTrace() => _buildStagedTrace(
+    TianfuLiveChartState currentLiveChartState() =>
+        TianfuDistilledBuilder.buildLiveChartState(
+          baziExtras: charts.bazi,
+          ziweiExtras: charts.ziwei,
+          liveQiMenChart: activeLiveQiMen,
+          qimenDecision: activeQiMenDecision,
+          activeYear: activeLiveYear,
+          preferredTab: preferredTab,
+        );
+
+    TianfuHarnessTrace snapshotTrace() => _buildAgentTrace(
           pack: pack,
           stages: List<TianfuThinkingStage>.from(stages),
-          stageConfidences: stageConfidences,
+          calledYears: calledYears.toList()..sort(),
           charts: charts,
-          includeQiMen: includeQiMen,
+          hasLiveQiMen: activeLiveQiMen != null,
           timeKnown: timeKnown,
           genderKnown: genderKnown,
           elapsedMs: sw.elapsedMilliseconds,
-          liveChartState: liveChartState,
+          liveChartState: currentLiveChartState(),
         );
 
-    // 立即推送首帧实时命盘状态 (前端流年/大运列或实时奇门九宫盘即刻联动刷新)
+    // 推送初始盘面基线
     yield TianfuStreamEvent.trace(snapshotTrace());
 
-    // 逐阶段执行隔离上下文的「推理即工具」流式推演
-    for (var i = 0; i < blueprints.length; i++) {
-      final bp = blueprints[i];
+    final sysPrompt = (customSystemPromptOverride != null &&
+            customSystemPromptOverride.trim().isNotEmpty)
+        ? customSystemPromptOverride
+        : _buildAutonomousAgentSystemPrompt(
+            hasBazi: charts.bazi != null,
+            hasZiWei: charts.ziwei != null,
+            hasPriorConversation: priorConversation.isNotEmpty,
+          );
+
+    final messages = <Map<String, dynamic>>[
+      {'role': 'system', 'content': sysPrompt},
+    ];
+
+    // 保留真实多轮历史对话（不含旧轮内部思考链，符合 DeepSeek / OpenAI 官方协议）
+    final recentPrior = priorConversation.length > 10
+        ? priorConversation.sublist(priorConversation.length - 10)
+        : priorConversation;
+    for (final m in recentPrior) {
+      final role = m['role'] ?? '';
+      final content = (m['content'] ?? '').trim();
+      if ((role == 'user' || role == 'assistant') && content.isNotEmpty) {
+        messages.add({'role': role, 'content': content});
+      }
+    }
+
+    messages.add({
+      'role': 'user',
+      'content': _buildAutonomousUserAnchor(
+        question: question,
+        result: result,
+        charts: charts,
+        referenceTime: refDt,
+        boundaryWarning: pack.boundaryWarning,
+        hasPriorConversation: recentPrior.isNotEmpty,
+      ),
+    });
+
+    final maxTokens = config.maxTokens < 8192 ? 8192 : config.maxTokens;
+    final turnEffort = config.reasoningEffort;
+
+    for (var round = 0; round < maxAgentRounds; round++) {
+      final isForceFinal = round == maxAgentRounds - 1;
       yield TianfuStreamEvent.status(
-        '② [${i + 1}/${blueprints.length}] ${bp.statusLabel}',
+        round == 0
+            ? '① Agent 正在审题并自主规划调用工具…'
+            : (isForceFinal
+                ? '③ 工具核查完成，正在综合输出最终报告…'
+                : '② 第 ${round + 1} 轮 · Agent 结合工具结果继续思考与查证…'),
       );
 
       final stageIndex = stages.length;
       stages.add(TianfuThinkingStage(
-        stageId: bp.stageId,
-        stageTitle: bp.stageTitle,
-        tools: bp.tools,
+        stageId: 'agent_round_${round + 1}',
+        stageTitle: '第 ${round + 1} 轮自主推演',
+        tools: const [],
         analysis: '',
-        confidence: bp.baseConfidence,
+        confidence: 0.82,
         isRunning: true,
       ));
       yield TianfuStreamEvent.trace(snapshotTrace());
 
-      // 同步写入纯文本 reasoning 镜像 (兼容复制/导出与 CLI 校验)
-      final pillMirror = StringBuffer();
-      if (i > 0) pillMirror.writeln('\n');
-      for (final t in bp.tools) {
-        pillMirror.writeln('▸ 【${t.categoryBadge}】${t.displayTitle}');
-      }
-      yield TianfuStreamEvent.chunk(
-        LLMChunk(LLMChunkType.reasoning, pillMirror.toString()),
-      );
+      final roundReasoningBuf = StringBuffer();
+      final roundContentBuf = StringBuffer();
+      LLMTurnResponse? completedTurn;
+      var lastEmitLen = 0;
 
-      final stageBuf = StringBuffer();
       try {
-        final userPrompt = bp.buildUserPrompt(priorThesis, completedAnalyses);
-        await for (final chunk in LLMProtocol.streamChat(
+        await for (final ev in LLMProtocol.streamChatTurn(
           config,
-          [
-            {'role': 'system', 'content': bp.systemPrompt},
-            {'role': 'user', 'content': userPrompt},
-          ],
-          maxTokensOverride: 2048,
-          temperatureOverride: 0.3,
-          reasoningEffortOverride: ReasoningEffort.off,
+          messages,
+          maxTokensOverride: maxTokens,
+          temperatureOverride: 0.35,
+          reasoningEffortOverride: turnEffort,
+          tools: isForceFinal ? null : agentTools,
+          toolChoice: isForceFinal ? null : 'auto',
+          httpClient: httpClient,
         )) {
-          if (chunk.type == LLMChunkType.content && chunk.text.isNotEmpty) {
-            stageBuf.write(chunk.text);
-            stages[stageIndex] = stages[stageIndex].copyWith(
-              analysis: stageBuf.toString(),
-              isRunning: true,
-            );
-            yield TianfuStreamEvent.trace(snapshotTrace());
-            yield TianfuStreamEvent.chunk(
-              LLMChunk(LLMChunkType.reasoning, chunk.text),
-            );
+          if (ev.chunk != null) {
+            final c = ev.chunk!;
+            if (c.type == LLMChunkType.reasoning) {
+              roundReasoningBuf.write(c.text);
+              // 节流刷新思考过程到 UI（每 48 字符或换行刷新，兼顾流畅与 60fps）
+              if (roundReasoningBuf.length - lastEmitLen >= 48 ||
+                  c.text.contains('\n')) {
+                lastEmitLen = roundReasoningBuf.length;
+                stages[stageIndex] = stages[stageIndex].copyWith(
+                  analysis: roundReasoningBuf.toString(),
+                  isRunning: true,
+                );
+                yield TianfuStreamEvent.trace(snapshotTrace());
+              }
+            } else if (c.type == LLMChunkType.content) {
+              roundContentBuf.write(c.text);
+              yield TianfuStreamEvent.chunk(c);
+            }
+          } else if (ev.completedTurn != null) {
+            completedTurn = ev.completedTurn;
           }
         }
-      } catch (e) {
-        if (stageBuf.isEmpty) {
-          stageBuf.write(
-            '本层工具已返回确定性排盘事实（${bp.tools.map((t) => t.displayTitle).join('、')}），模型推演临时受限，转入综合层直接采信原始事实。',
+      } on LLMException catch (e) {
+        // 仅当第 0 轮且模型服务端明确拒绝 `tools`（如某些不支持 Function Calling 的本地模型 HTTP 400）时降级
+        final msgLower = e.message.toLowerCase();
+        final toolsUnsupported = round == 0 &&
+            e.statusCode == 400 &&
+            (msgLower.contains('tool') || msgLower.contains('function'));
+        if (toolsUnsupported) {
+          stages[stageIndex] = stages[stageIndex].copyWith(
+            analysis: '当前模型接口不支持 Function Calling，已自动回退为本地预计算规则直出模式。',
+            isRunning: false,
           );
+          yield TianfuStreamEvent.trace(snapshotTrace());
+          yield TianfuStreamEvent.resetDraft();
+
+          final fallback = TianfuDistilledBuilder.build(
+            result: result,
+            question: question,
+            customSystemPromptOverride: customSystemPromptOverride,
+          );
+          await for (final chunk in LLMProtocol.streamChat(
+            config,
+            [
+              {'role': 'system', 'content': fallback.systemPrompt},
+              {'role': 'user', 'content': fallback.userPrompt},
+            ],
+            maxTokensOverride: maxTokens,
+            temperatureOverride: 0.35,
+            reasoningEffortOverride: turnEffort,
+          )) {
+            yield TianfuStreamEvent.chunk(chunk);
+          }
+          sw.stop();
+          yield TianfuStreamEvent.trace(snapshotTrace());
+          return;
         }
+        rethrow;
       }
 
-      final cleanAnalysis = stageBuf.toString().trim();
-      completedAnalyses[bp.stageId] = cleanAnalysis;
-      stageConfidences.add(bp.baseConfidence);
-      stages[stageIndex] = stages[stageIndex].copyWith(
-        analysis: cleanAnalysis,
-        isRunning: false,
-      );
-      yield TianfuStreamEvent.trace(snapshotTrace());
-    }
-
-    // 最终阶段: 面向用户的跨派合参综合交付 (完整流式输出到聊天气泡)
-    yield TianfuStreamEvent.status('③ 已完成全部渐进推演，正在合参收束并生成最终解读…');
-
-    final finalTracePre = snapshotTrace();
-    yield TianfuStreamEvent.trace(finalTracePre);
-
-    final finalSys = (customSystemPromptOverride != null &&
-            customSystemPromptOverride.trim().isNotEmpty)
-        ? customSystemPromptOverride
-        : _buildFinalSynthesisSystemPrompt(
-            hasTargetYears: !isRealtimeQiMen && pack.intent.targetYears.isNotEmpty,
-            hasBazi: charts.bazi != null,
-            hasZiWei: charts.ziwei != null,
-            hasPriorNatalBaseline: hasPriorNatalBaseline,
-            isRealtimeQiMen: isRealtimeQiMen,
+      final turnResp = completedTurn ??
+          LLMTurnResponse(
+            content: roundContentBuf.toString(),
+            reasoning: roundReasoningBuf.toString(),
           );
-    final finalUser = _buildFinalSynthesisUserPrompt(
-      result: result,
-      pack: pack,
-      question: question,
-      priorThesis: priorThesis,
-      stages: stages,
-      trace: finalTracePre,
-    );
 
-    final finalEffort = config.reasoningEffort == ReasoningEffort.off
-        ? ReasoningEffort.off
-        : ReasoningEffort.low;
+      // ====== 分支 A：模型自主发起了 1 个或多个真实 tool_calls ======
+      if (turnResp.hasToolCalls && !isForceFinal) {
+        // 若本轮模型在调用工具前顺带输出了简短过渡 prose，折叠进本轮思考记录并清空正文草稿气泡
+        final preToolNotes = <String>[
+          if (turnResp.reasoning.trim().isNotEmpty) turnResp.reasoning.trim(),
+          if (turnResp.content.trim().isNotEmpty) turnResp.content.trim(),
+        ].join('\n\n');
 
-    await for (final chunk in LLMProtocol.streamChat(
-      config,
-      [
-        {'role': 'system', 'content': finalSys},
-        {'role': 'user', 'content': finalUser},
-      ],
-      maxTokensOverride: config.maxTokens < 8192 ? 8192 : config.maxTokens,
-      temperatureOverride: 0.35,
-      reasoningEffortOverride: finalEffort,
-    )) {
-      if (chunk.type == LLMChunkType.content && chunk.text.isNotEmpty) {
-        yield TianfuStreamEvent.chunk(chunk);
+        if (turnResp.content.isNotEmpty) {
+          yield TianfuStreamEvent.resetDraft();
+        }
+
+        final cappedCalls = turnResp.toolCalls.take(maxToolCallsPerRound).toList();
+        final roundToolRecords = <TianfuToolCallRecord>[];
+        final toolResultMessages = <Map<String, dynamic>>[];
+
+        for (final call in cappedCalls) {
+          final args = call.parsedArguments;
+          final (badge, title) =
+              TianfuToolRegistry.describeToolCall(call.name, args);
+          yield TianfuStreamEvent.status('② 执行工具 · 【$badge】$title…');
+
+          final tSw = Stopwatch()..start();
+          final out = registry.execute(call.name, args);
+          tSw.stop();
+
+          // 依据真实调用的工具和参数实时驱动命盘联动刷新！
+          final argYear = _extractYearFromArgs(args);
+          if (argYear != null) {
+            calledYears.add(argYear);
+            activeLiveYear = argYear;
+          }
+          if (call.name == 'qimen_cast_live_chart' &&
+              registry.castLiveQiMenChart != null) {
+            activeLiveQiMen = registry.castLiveQiMenChart;
+            preferredTab = 'bazi_qimen';
+          } else if (call.name == 'qimen_decision_palaces' &&
+              !out.containsKey('error')) {
+            activeQiMenDecision = out;
+            preferredTab = 'bazi_qimen';
+          } else if (call.name.startsWith('ziwei_')) {
+            preferredTab = activeLiveQiMen != null ? 'bazi_qimen' : 'ziwei';
+          } else if (call.name.startsWith('bazi_')) {
+            preferredTab = 'bazi_qimen';
+          }
+
+          roundToolRecords.add(TianfuToolCallRecord(
+            agentId: _scopeOfTool(call.name),
+            toolName: call.name,
+            arguments: args,
+            resultSummary: _summarizeToolOutput(out),
+            durationMs: tSw.elapsedMilliseconds,
+            categoryBadge: badge,
+            displayTitle: title,
+          ));
+
+          toolResultMessages.add({
+            'role': 'tool',
+            'tool_call_id': call.id,
+            'content': jsonEncode(out),
+          });
+        }
+
+        stages[stageIndex] = stages[stageIndex].copyWith(
+          tools: roundToolRecords,
+          analysis: preToolNotes,
+          isRunning: false,
+        );
+        // 立刻推送本轮工具记录 + 实时变动后的命盘状态
+        yield TianfuStreamEvent.trace(snapshotTrace());
+
+        // 严格遵循 OpenAI / DeepSeek 协议追加 assistant(reasoning + tool_calls) 与各条 role: "tool"
+        messages.add(LLMTurnResponse(
+          content: turnResp.content,
+          reasoning: turnResp.reasoning,
+          toolCalls: cappedCalls,
+          finishReason: turnResp.finishReason,
+        ).toAssistantMessage());
+        messages.addAll(toolResultMessages);
+        continue;
       }
+
+      // ====== 分支 B：模型不再调用工具，已流式交付最终回答 ======
+      final finalReasoning = turnResp.reasoning.trim();
+      if (finalReasoning.isNotEmpty) {
+        stages[stageIndex] = TianfuThinkingStage(
+          stageId: 'agent_final_synthesis',
+          stageTitle: '综合收束与报告生成',
+          tools: const [],
+          analysis: finalReasoning,
+          confidence: 0.85,
+          isRunning: false,
+        );
+      } else {
+        stages.removeAt(stageIndex);
+      }
+      break;
     }
 
     sw.stop();
     yield TianfuStreamEvent.trace(snapshotTrace());
   }
 
-  /// 1:1 复刻 Tianfu Agent 实时奇门遁甲决策推理链:
-  ///   Stage 1 [排布命盘] 获取奇门盘 (取用思路)
-  ///   Stage 2 [查看全盘] + [查询宫位(用神)] + [查询宫位(命主日干)] + [对照宫位(生克关系)]
-  ///   Stage 3 [查询工具] 定数工具 (问几天/多少/多久时触发)
-  ///   Stage 4 [查询工具] 定应期工具 + [查询时段] 应期范围 (逐日扫描逢冲/填实/马星)
-  static List<_StageBlueprint> _buildQiMenDecisionPlan({
-    required Map<String, dynamic> qimen,
-    required Map<String, dynamic> decision,
-    required String question,
-    required DateTime referenceTime,
-  }) {
-    final plan = <_StageBlueprint>[];
-    final full = QiMenRuleEngine.inspectFullChart(qimen);
-    final matterLabel = (decision['matterLabel'] as String?) ?? '所问之事';
-    final useGodName = (decision['useGodName'] as String?) ?? '时干';
-    final dayGan = (decision['selfDayGan'] as String?) ?? '戊';
-    final needsQuantity =
-        RegExp(r'(几天|多少|几次|多久|几周|几个月|休假|请假|放假)').hasMatch(question);
-    final needsTiming = RegExp(
-      r'(什么时候|何时|哪天|哪一天|这周|本周|下周|今天|明天|最近|近期|合适|选哪天|应期)',
-    ).hasMatch(question);
-
-    // Stage 1: 获取奇门盘 + 取用神思路
-    plan.add(_StageBlueprint(
-      stageId: 'qimen_cast',
-      stageTitle: '获取奇门盘与取用思路',
-      statusLabel: '排布命盘 · 实时起时家拆补奇门盘（${qimen['dunLabel']}）…',
-      tools: [
-        TianfuToolCallRecord(
-          agentId: 'qimen',
-          toolName: 'qimen_cast_live_chart',
-          arguments: {'effectiveDateTime': qimen['effectiveDateTime']},
-          resultSummary:
-              '${qimen['effectiveDateTime']} · ${qimen['dunLabel']} · ${qimen['yearGz']} ${qimen['monthGz']} ${qimen['dayGz']} ${qimen['hourGz']}',
-          categoryBadge: '排布命盘',
-          displayTitle: '获取奇门盘',
-        ),
-      ],
-      payload: {'full': full, 'strategy': decision['useGodStrategy']},
-      baseConfidence: 0.85,
-      systemPrompt:
-          '你是【时家奇门遁甲·取用规划器】。刚起好实时奇门盘，本阶段只做一件事：用冷静、克制、清晰的现代汉语交代「取用思路」（约 140~220 字，2~3 段，不用标题、不用列表、不用 emoji）。\n'
-          '讲清：1）事项本身取哪个用神（如休假取休门/工作取开门/求财取生门）及看它的理由；2）命主本人取日干，看当前状态及日干与用神的关系；3）如果涉及数量或时间点，交代先取象定性再走定数与定应期。',
-      buildUserPrompt: (_, __) =>
-          '用户提问：$question\n'
-          '起局信息：${jsonEncode(full)}\n'
-          '确定性取用策略：${decision['useGodStrategy']}\n'
-          '是否涉及定数：$needsQuantity · 是否涉及定应期：$needsTiming\n'
-          '请输出本阶段「取用思路」：',
-    ));
-
-    // Stage 2: 查看全盘 + 查询用神宫 + 查询命主日干宫 + 对照两宫生克
-    final ugPalace = decision['useGodPalace'] as Map<String, dynamic>?;
-    final selfPalace = decision['selfPalace'] as Map<String, dynamic>?;
-    final cmp = (decision['comparison'] as Map).cast<String, dynamic>();
-    plan.add(_StageBlueprint(
-      stageId: 'qimen_palaces',
-      stageTitle: '全盘大势与用神日干对照',
-      statusLabel: '查看全盘 · 拆解$useGodName宫、日干$dayGan宫及两宫生克…',
-      tools: [
-        TianfuToolCallRecord(
-          agentId: 'qimen',
-          toolName: 'qimen_inspect_full_chart',
-          arguments: const {},
-          resultSummary: (full['overallTone'] as String?) ?? '',
-          categoryBadge: '查看全盘',
-          displayTitle: '当前整体气场是否支持推进或暂停调整',
-        ),
-        TianfuToolCallRecord(
-          agentId: 'qimen',
-          toolName: 'qimen_decision_palaces',
-          arguments: {'role': useGodName},
-          resultSummary: ugPalace == null
-              ? '未定位用神宫'
-              : '$useGodName落${ugPalace['palaceName']}(${ugPalace['doorState']}·${ugPalace['deity']}·${ugPalace['star']})',
-          categoryBadge: '查询宫位',
-          displayTitle: '$matterLabel本身状态：$useGodName落宫顺畅度与牵制',
-        ),
-        TianfuToolCallRecord(
-          agentId: 'qimen',
-          toolName: 'qimen_decision_palaces',
-          arguments: {'role': '日干$dayGan'},
-          resultSummary: selfPalace == null
-              ? '未定位日干宫'
-              : '日干$dayGan落${selfPalace['palaceName']}(${selfPalace['deity']}·${selfPalace['star']}·${selfPalace['door']})',
-          categoryBadge: '查询宫位',
-          displayTitle: '命主当前状态：精力、心态与条件是否允许',
-        ),
-        TianfuToolCallRecord(
-          agentId: 'qimen',
-          toolName: 'qimen_palace_relation',
-          arguments: {
-            'self': selfPalace?['palaceNumber'],
-            'useGod': ugPalace?['palaceNumber'],
-          },
-          resultSummary: (cmp['relationSummary'] as String?) ?? '',
-          categoryBadge: '对照宫位',
-          displayTitle: '命主与$matterLabel生克对照：顺畅滋养还是自我卡顿',
-        ),
-      ],
-      payload: {'full': full, 'decision': decision},
-      baseConfidence: 0.84,
-      systemPrompt:
-          '你是【时家奇门遁甲·宫位定性推演器】。严格基于下方确定性工具返回的全局伏吟反吟、事项用神宫（门宫生克、八神、九星、十干克应、宫位象意如兑主口）、命主日干宫（旺衰、八神九星、门制门迫、十干克应）以及两宫生克对照，写 4~5 段平实、精准、入微的简体中文推演（共约 450~620 字，不用标题、不用列表、不用 emoji）。\n'
-          '按「全盘大势 → 事项用神宫细节 → 命主日干宫状态 → 日干与用神生克关系（点破是外部阻拦还是自己卡自己）→ 综合定性收束」展开。绝不臆造盘中没有的星门神干。',
-      buildUserPrompt: (_, prev) =>
-          '用户提问：$question\n'
-          '【前一步取用思路】\n${prev['qimen_cast'] ?? ''}\n\n'
-          '【确定性奇门全盘与宫位明细】\n${jsonEncode({'full': full, 'decision': decision})}\n\n'
-          '请输出本阶段「全盘与宫位定性推演」：',
-    ));
-
-    // Stage 3: 定数工具 (若问题涉及几天/多少/多久)
-    if (needsQuantity) {
-      final qty = QiMenRuleEngine.estimateQuantity(qimen, question: question);
-      plan.add(_StageBlueprint(
-        stageId: 'qimen_quantity',
-        stageTitle: '奇门定数分析',
-        statusLabel: '查询工具 · 依据值使门内外盘与旺衰定数…',
-        tools: [
-          TianfuToolCallRecord(
-            agentId: 'qimen',
-            toolName: 'qimen_estimate_quantity',
-            arguments: {'question': question},
-            resultSummary:
-                '${qty['zhiShiDoor']}落${qty['zhiShiPalaceName']}(${qty['diskPosition']}·${qty['seasonState']}) 参考数${qty['referenceNumbers']}',
-            categoryBadge: '查询工具',
-            displayTitle: '定数工具：值使${qty['zhiShiDoor']}落${qty['zhiShiPalaceName']}取数区间',
-          ),
-        ],
-        payload: qty,
-        baseConfidence: 0.80,
-        systemPrompt:
-            '你是【时家奇门遁甲·定数推演器】。结合工具返回的值使门落宫、内外盘、月令旺衰与参考数，再联系前一步宫位定性（如天任迟缓承担、玄武模糊、日干克用神压短时长），写一段清晰克制的简体中文定数分析（约 180~260 字，单段，不用标题、不用列表、不用 emoji），说明合理数值区间、最倾向的稳妥数字及超出上限时的心理/现实阻力。',
-        buildUserPrompt: (_, prev) =>
-            '用户提问：$question\n'
-            '【前一步宫位定性】\n${prev['qimen_palaces'] ?? ''}\n\n'
-            '【确定性定数工具返回】\n${jsonEncode(qty)}\n\n'
-            '请输出本阶段「定数分析」：',
-      ));
-    }
-
-    // Stage 4: 定应期 + 逐日应期范围扫描
-    if (needsTiming) {
-      final timing = QiMenRuleEngine.estimateTimingAndScanWindow(
-        qimen,
-        referenceTime: referenceTime,
-        question: question,
-      );
-      final hitCount = ((timing['hitDays'] as List?) ?? const []).length;
-      plan.add(_StageBlueprint(
-        stageId: 'qimen_timing',
-        stageTitle: '定应期与时段逐日扫描',
-        statusLabel: '查询时段 · 扫描${timing['windowLabel']}逢冲与填实节点…',
-        tools: [
-          TianfuToolCallRecord(
-            agentId: 'qimen',
-            toolName: 'qimen_scan_timing_window',
-            arguments: {'reference_time': referenceTime.toIso8601String()},
-            resultSummary:
-                '${timing['windowLabel']} 共命中 $hitCount 个关键应期日（自然应期${timing['naturalTimingDays']}天）',
-            categoryBadge: '查询时段',
-            displayTitle: '应期范围：${timing['windowLabel']}马星逢冲与空亡填实扫描',
-          ),
-        ],
-        payload: timing,
-        baseConfidence: 0.82,
-        systemPrompt:
-            '你是【时家奇门遁甲·定应期与时段落点推演器】。严格采信工具返回的精确公历日期、星期几、每日干支、马星逢冲、时空填实与日空填实（严禁算错日期和星期！），写 3~4 段平实清晰的简体中文应期分析（共约 360~500 字，不用标题、不用列表、不用 emoji）。\n'
-            '要点：1）说明盘面自然节奏与用户限定窗口的对照（例如今天刚起局需要 1~2 天沟通交接缓冲）；2）逐一剖析命中的「逢冲日（外力打破僵局、突然促成）」与「填实日（能量稳定、彻底落地）」及其优先级差异；3）与前一步定数区间合参，并坦诚交代尚不能定论的现实条件（如双休 vs 单休/大小周或外部流程）。',
-        buildUserPrompt: (_, prev) =>
-            '用户提问：$question\n'
-            '【前序宫位定性】\n${prev['qimen_palaces'] ?? ''}\n'
-            '${prev.containsKey('qimen_quantity') ? '\n【前序定数结论】\n${prev['qimen_quantity']}\n' : ''}'
-            '\n【确定性定应期与逐日扫描明细】\n${jsonEncode(timing)}\n\n'
-            '请输出本阶段「应期落点分析」：',
-      ));
-    }
-
-    return plan;
+  static String _scopeOfTool(String name) {
+    if (name.startsWith('bazi_')) return 'bazi';
+    if (name.startsWith('ziwei_')) return 'ziwei';
+    if (name.startsWith('qimen_')) return 'qimen';
+    return 'core';
   }
 
-  static String _summarizePriorThesis(List<String> assistantTurns) {
-    if (assistantTurns.isEmpty) return '';
-    String clip(String s, int maxLen) =>
-        s.length <= maxLen ? s : '${s.substring(0, maxLen)}…';
-    if (assistantTurns.length == 1) {
-      return clip(assistantTurns.first, 1200);
+  static int? _extractYearFromArgs(Map<String, dynamic> args) {
+    final raw = args['year'];
+    if (raw is int && raw >= 1900 && raw <= 2100) return raw;
+    if (raw is num) {
+      final y = raw.toInt();
+      if (y >= 1900 && y <= 2100) return y;
     }
-    return '【首轮原局结论】\n${clip(assistantTurns.first, 1000)}\n\n'
-        '【最近一轮结论】\n${clip(assistantTurns.last, 700)}';
+    if (raw is String) {
+      final y = int.tryParse(raw.trim());
+      if (y != null && y >= 1900 && y <= 2100) return y;
+    }
+    return null;
   }
 
-  static List<_StageBlueprint> _buildStagePlan({
-    required DivinationResult result,
-    required ({
-      Map<String, dynamic>? bazi,
-      Map<String, dynamic>? ziwei,
-      Map<String, dynamic>? qimen,
-    }) charts,
-    required PrunedFeaturePack pack,
-    required String question,
-    required bool hasPriorNatalBaseline,
-    required bool includeQiMen,
-  }) {
-    final plan = <_StageBlueprint>[];
-    final targetYears = pack.intent.targetYears;
-    final hasTargetYears = targetYears.isNotEmpty;
-    final bazi = charts.bazi;
-    final ziwei = charts.ziwei;
-    final qimen = charts.qimen;
-
-    final baziPillarsLine = bazi == null
-        ? ''
-        : () {
-            final p = (bazi['pillars'] as Map).cast<String, dynamic>();
-            return '${p['year']} ${p['month']} ${p['day']} ${(p['hour'] as String).isEmpty ? '时未知' : p['hour']} (日主:${bazi['dayMaster']} · ${bazi['gender']})';
-          }();
-
-    // -------- Group 1: 原局基础推演链 (若本会话尚无原局基线则先立原局) --------
-    if (!hasPriorNatalBaseline) {
-      if (bazi != null) {
-        final flow = BaziRuleEngine.analyzeFlow(bazi);
-        plan.add(_StageBlueprint(
-          stageId: 'bazi_flow',
-          stageTitle: '原局气势流通',
-          statusLabel: '分析流通 · 命主八字原局流通关系…',
-          tools: [
-            TianfuToolCallRecord(
-              agentId: 'bazi',
-              toolName: 'bazi_analyze_flow',
-              arguments: const {},
-              resultSummary: (flow['flowChain'] as String?) ?? '完成原局气势与通根分析',
-              categoryBadge: '分析流通',
-              displayTitle: '命主八字原局流通关系',
-            ),
-          ],
-          payload: flow,
-          baseConfidence: 0.86,
-          systemPrompt:
-              '你是子平八字【原局气势流通专职推演器】。你只负责这一步：依据工具返回的月令旺相休囚死、干支透藏、天干通根、单柱盖头截脚、湿燥土与寒暖燥湿数据，写一段平实、严谨、连贯的简体中文分析（约 180~280 字，单自然段，不用标题、不用列表、不用 emoji）。\n'
-              '要点：交代月令主线→哪行旺而往哪行生泄→哪些五行藏而不透或根气受损/被盖头截脚→湿燥土与寒暖底色→最后一句点明理解此局与后续行运改善流通的关键着力点。严禁跳步断具体年份或写大段泛泛人生建议。',
-          buildUserPrompt: (_, __) =>
-              '八字四柱：$baziPillarsLine\n十神：${bazi['shiShen']}\n'
-              '确定性流通与通根工具返回：\n${jsonEncode(flow)}\n\n'
-              '请输出本阶段「原局流通关系」推演段落：',
-        ));
-
-        final pairs = BaziRuleEngine.enumeratePairInteractions(bazi);
-        final pairTools = pairs.isNotEmpty
-            ? [
-                for (final p in pairs)
-                  TianfuToolCallRecord(
-                    agentId: 'bazi',
-                    toolName: 'bazi_pair_effect',
-                    arguments: {'pair': p['pairKey']},
-                    resultSummary: (p['effect'] as String?) ?? '',
-                    categoryBadge: '排布命盘',
-                    displayTitle: '${p['pairKey']}对原局的影响',
-                  ),
-              ]
-            : const [
-                TianfuToolCallRecord(
-                  agentId: 'bazi',
-                  toolName: 'bazi_list_natal_pairs',
-                  arguments: {},
-                  resultSummary: '原局四柱干支平和，无剧烈刑冲争合',
-                  categoryBadge: '排布命盘',
-                  displayTitle: '原局四柱干支刑冲合会排布',
-                ),
-              ];
-        plan.add(_StageBlueprint(
-          stageId: 'bazi_pairs',
-          stageTitle: '原局刑冲合会排布',
-          statusLabel: '排布命盘 · 逐项拆解 ${pairTools.length} 组原局干支作用…',
-          tools: pairTools,
-          payload: {'pairs': pairs},
-          baseConfidence: 0.85,
-          systemPrompt:
-              '你是子平八字【原局刑冲合会专职推演器】。你只负责这一步：承接前一步原局气势，结合工具返回的每一组原局天干争合/五合、地支六冲与藏干交战、半刑、月令偏向六合、半合半会，写一段严谨连贯的简体中文因果分析（约 180~280 字，单自然段，不用标题、不用列表、不用 emoji）。\n'
-              '要点：讲清争合是否合绊不化、冲刑伤及哪一藏干之根、六合/半合/半会如何改变湿燥与能量流向，最后收束为整体流通被强化或受压的格局。',
-          buildUserPrompt: (_, prev) =>
-              '八字四柱：$baziPillarsLine\n'
-              '【前一步·原局流通结论】\n${prev['bazi_flow'] ?? ''}\n\n'
-              '【本步原子工具返回的原局干支作用明细】\n${jsonEncode(pairs)}\n\n'
-              '请输出本阶段「刑冲合会对原局的影响」推演段落：',
-        ));
-
-        final su = BaziRuleEngine.evaluateStrengthWithUncertainty(bazi);
-        final by = BaziRuleEngine.checkPatternAndBingYao(bazi);
-        final toolConf = ((su['toolConfidence'] as num?) ?? 0.78).toDouble();
-        plan.add(_StageBlueprint(
-          stageId: 'bazi_bingyao',
-          stageTitle: '格局清浊与病药喜忌',
-          statusLabel: '检查命盘 · 格局清浊度与喜忌病药核查…',
-          tools: [
-            TianfuToolCallRecord(
-              agentId: 'bazi',
-              toolName: 'bazi_check_pattern_bingyao',
-              arguments: const {},
-              resultSummary:
-                  '候选态势:${su['regime']} (工具置信${(toolConf * 100).round()}%) · ${by['purity']}',
-              categoryBadge: '检查命盘',
-              displayTitle: '格局与喜忌分析',
-            ),
-          ],
-          payload: {'strengthUncertainty': su, 'patternBingYao': by},
-          baseConfidence: toolConf,
-          systemPrompt:
-              '你是子平八字【格局病药与喜忌核查专职推演器】。承接前两步（原局气势+刑冲合会），写 2~3 段严谨、克制的简体中文格局与喜忌分析（共约 320~480 字，不用标题、不用列表、不用 emoji）。\n'
-              '要点：\n'
-              '1. 辨析格局清浊度（若是特殊从势/专旺或中和调候临界，须基于通根与流通自主判断，绝不盲从机械扶抑分）；\n'
-              '2. 明确全局第一用神、通关/调候喜神与忌神，并交代清楚「过旺或无通关时的边界条件」（例如用神虽可用但寒湿需火暖、调候火过旺无木通关反成伤官见官、燥土仅可条件性制湿不宜伤用神）；\n'
-              '3. 总结取用核心策略。',
-          buildUserPrompt: (_, prev) =>
-              '八字四柱：$baziPillarsLine\n'
-              '【前序·原局流通】\n${prev['bazi_flow'] ?? ''}\n\n'
-              '【前序·刑冲合会】\n${prev['bazi_pairs'] ?? ''}\n\n'
-              '【本步·强弱不确定性与病药参考数据】\n${jsonEncode({'strengthUncertainty': su, 'patternBingYao': by})}\n\n'
-              '请输出本阶段「格局与喜忌分析」推演段落：',
-        ));
-      }
-
-      // 若是原局解读且含紫微盘 (未指定具体流年时), 补一层本命钦天四化结构
-      if (ziwei != null && !hasTargetYears) {
-        final qt = ZiWeiRuleEngine.computeQinTianMatrix(ziwei);
-        final focusRole = _topicToZiweiRole(pack.intent.topic);
-        final sf = ZiWeiRuleEngine.getSanFangSiZheng(ziwei, focusRole);
-        final fly = ZiWeiRuleEngine.computeFlyingSiHua(ziwei, '命宫');
-        plan.add(_StageBlueprint(
-          stageId: 'ziwei_natal',
-          stageTitle: '紫微本命钦天结构',
-          statusLabel: '查询星曜 · 核查本命十二宫钦天四化与三方四正…',
-          tools: [
-            TianfuToolCallRecord(
-              agentId: 'ziwei',
-              toolName: 'ziwei_qintian_overview',
-              arguments: const {},
-              resultSummary:
-                  '命宫${ziwei['mingPalace']} · ${ziwei['bureau']} · 生年四化${ziwei['siHua']}',
-              categoryBadge: '查询星曜',
-              displayTitle: '本命十二宫星曜与钦天四化结构',
-            ),
-            TianfuToolCallRecord(
-              agentId: 'ziwei',
-              toolName: 'ziwei_sanfang_sizheng',
-              arguments: {'palace': focusRole},
-              resultSummary: '已提取$focusRole三方四正亮度与命宫飞化',
-              categoryBadge: '查询星曜',
-              displayTitle: '$focusRole三方四正与命宫宫干飞化',
-            ),
-          ],
-          payload: {'qintian': qt, 'sanFang': sf, 'mingFlying': fly},
-          baseConfidence: 0.84,
-          systemPrompt:
-              '你是紫微斗数【北派钦天四化本命专职推演器】。基于本命十二宫星曜庙旺、生年四化（先天执着点与资源底盘）、离心自化（外放/偶发/不持久）、向心四化（外部协调汇入）与命宫宫干飞化，写 1~2 段平实、克制的简体中文推演（约 220~340 字，不用标题、不用列表、不用 emoji），并与八字原局主线做对照印证。',
-          buildUserPrompt: (_, prev) =>
-              '紫微底盘：命宫 ${ziwei['mingPalace']} · 身宫支 ${ziwei['shenPalaceZhi']} · ${ziwei['bureau']}\n'
-              '${prev.containsKey('bazi_bingyao') ? '【前序·八字格局喜忌结论】\n${prev['bazi_bingyao']}\n\n' : ''}'
-              '【本步·紫微钦天四化与三方四正数据】\n${jsonEncode({'qintian': qt, 'sanFang': sf, 'mingFlying': fly})}\n\n'
-              '请输出本阶段「紫微本命结构合参」推演段落：',
-        ));
-      }
-    }
-
-    // -------- Group 2: 大运 → 流年 → 紫微流年三代叠宫渐进链 --------
-    if (hasTargetYears) {
-      final focusYears = targetYears.take(2).toList();
-      final yearLabel = focusYears.join('/');
-
-      if (bazi != null) {
-        // Stage A: 查询大运 (细粒度原子胶囊)
-        final dyRawCalls =
-            BaziRuleEngine.decomposeDaYunAtomicCalls(bazi, focusYears.first);
-        if (dyRawCalls.isNotEmpty) {
-          final dyTools = [
-            for (final c in dyRawCalls)
-              TianfuToolCallRecord(
-                agentId: 'bazi',
-                toolName: c['toolName'] as String,
-                arguments: (c['args'] as Map).cast<String, dynamic>(),
-                resultSummary: _summarizeToolOutput(
-                    (c['output'] as Map).cast<String, dynamic>()),
-                categoryBadge: c['badge'] as String,
-                displayTitle: c['title'] as String,
-              ),
-          ];
-          final dyPayload = {
-            'targetYear': focusYears.first,
-            'atomicCalls': dyRawCalls,
-          };
-          plan.add(_StageBlueprint(
-            stageId: 'bazi_dayun',
-            stageTitle: '大运底色推演',
-            statusLabel: '查询大运 · 拆解 ${focusYears.first} 年所在大运与原局作用…',
-            tools: dyTools,
-            payload: dyPayload,
-            baseConfidence: 0.85,
-            systemPrompt:
-                '你是子平八字【大运底色专职推演器】。请基于工具返回的大运干支十神配置、运干盖头/截脚制约、运支与原局三会/三合/六合缓冲/冲害数据，写 3~4 段平实、克制、逻辑严密的简体中文大运推演（共约 380~520 字，不用标题、不用列表、不用 emoji）。\n'
-                '必须包含：\n'
-                '1. 先交代目标年份落在哪步大运、这步运放大了原局哪条主线；\n'
-                '2. 分析运干与运支的拉扯（如运干盖头克坐支藏干形成的偏印制伤/比劫夺财等）及对寒暖燥湿的影响；\n'
-                '3. 分析运支与原局合会解冲或相害带来的现实机会入口与限制；\n'
-                '4. 明确对照前面原局判断（说明这步运没有推翻原局主线而是把它具体化了）；\n'
-                '5. 末句必须明确过渡：现在还不能直接定目标年份本身，因为具体流年干支进入这步大运后会改变局势，需要继续看流年结构。',
-            buildUserPrompt: (prior, prev) {
-              final natalRef = prev.isNotEmpty
-                  ? '【原局流通】${prev['bazi_flow'] ?? ''}\n【原局格局喜忌】${prev['bazi_bingyao'] ?? ''}'
-                  : prior;
-              return '八字四柱：$baziPillarsLine · 问询年份：$yearLabel · 主题：${pack.intent.topic}\n'
-                  '${natalRef.isNotEmpty ? '【前序原局判断】\n$natalRef\n\n' : ''}'
-                  '【本步·大运原子工具返回明细】\n${jsonEncode(dyPayload)}\n\n'
-                  '请输出本阶段「大运底色」推演段落：';
-            },
-          ));
-        }
-
-        // Stage B: 查询流年 (细粒度原子胶囊)
-        final lnRawCalls = <Map<String, dynamic>>[];
-        for (final y in focusYears) {
-          lnRawCalls.addAll(BaziRuleEngine.decomposeLiuNianAtomicCalls(bazi, y));
-        }
-        final lnTools = [
-          for (final c in lnRawCalls)
-            TianfuToolCallRecord(
-              agentId: 'bazi',
-              toolName: c['toolName'] as String,
-              arguments: (c['args'] as Map).cast<String, dynamic>(),
-              resultSummary: _summarizeToolOutput(
-                  (c['output'] as Map).cast<String, dynamic>()),
-              categoryBadge: c['badge'] as String,
-              displayTitle: c['title'] as String,
-            ),
-        ];
-        final lnPayload = {
-          'years': focusYears,
-          'atomicCalls': lnRawCalls,
-        };
-        plan.add(_StageBlueprint(
-          stageId: 'bazi_liunian',
-          stageTitle: '流年干支动象推演',
-          statusLabel: '查询流年 · 拆解 $yearLabel 年流年干支十神与刑冲合会…',
-          tools: lnTools,
-          payload: lnPayload,
-          baseConfidence: 0.84,
-          systemPrompt:
-              '你是子平八字【流年动象专职推演器】。基于流年原子工具返回的干支十神配置、官杀并见/伤官见官/生助运干加固制约、燥湿调候、日支或六亲宫冲合与拱合财星数据，写 4~5 段平实、克制、有层次的简体中文流年推演（共约 460~620 字，不用标题、不用列表、不用 emoji）。\n'
-              '必须覆盖：\n'
-              '1. 岁干透出给命主带来的直接外部压力/评价/规则要求；\n'
-              '2. 岁支燥湿调候与运干联动（是释放表达还是加固制约）；\n'
-              '3. 若冲动日支或六亲宫，审慎分析内在根基/住所/关系“动象”（绝不机械铁口断分手或结婚）；\n'
-              '4. 区分机会性收入与稳定厚财，提示合作边界；\n'
-              '5. 对照原局与大运定出流年总性质；'
-              '${ziwei != null ? '末句自然收束并过渡：为了把$yearLabel年的整体趋势再合参一层，我继续看紫微流年。' : ''}',
-          buildUserPrompt: (prior, prev) {
-            final natalRef = prev.containsKey('bazi_bingyao')
-                ? prev['bazi_bingyao']!
-                : prior;
-            return '八字四柱：$baziPillarsLine · 问询年份：$yearLabel · 主题：${pack.intent.topic}\n'
-                '${natalRef.isNotEmpty ? '【原局主线】\n$natalRef\n\n' : ''}'
-                '${prev.containsKey('bazi_dayun') ? '【前一步·大运底色结论】\n${prev['bazi_dayun']}\n\n' : ''}'
-                '【本步·流年原子工具返回明细】\n${jsonEncode(lnPayload)}\n\n'
-                '请输出本阶段「流年干支结构」推演段落：';
-          },
-        ));
-      }
-
-      // Stage C: 查询紫微流年三代双向叠宫 (命宫/官禄宫/财帛宫/夫妻宫 + 主题补充宫位)
-      if (ziwei != null) {
-        final roles = <String>['命宫', '官禄', '财帛', '夫妻'];
-        final extraRole = switch (pack.intent.topic) {
-          '健康' || '灾劫' => '疾厄',
-          '家庭' => '父母',
-          '子女' => '子女',
-          _ => null,
-        };
-        if (extraRole != null && !roles.contains(extraRole)) {
-          roles.add(extraRole);
-        }
-
-        final zwTools = <TianfuToolCallRecord>[];
-        final zwOverlays = <Map<String, dynamic>>[];
-        for (final y in focusYears) {
-          for (final role in roles) {
-            final ov = ZiWeiRuleEngine.queryYearPalaceOverlay(ziwei, y, role);
-            zwOverlays.add(ov);
-            final roleWithGong = role.endsWith('宫') ? role : '$role宫';
-            zwTools.add(TianfuToolCallRecord(
-              agentId: 'ziwei',
-              toolName: 'ziwei_query_year_overlay',
-              arguments: {'year': y, 'palace_role': role},
-              resultSummary: _summarizeToolOutput(ov),
-              categoryBadge: '查询星曜',
-              displayTitle: '$y流年$roleWithGong星曜及大限层级',
-            ));
-          }
-        }
-        final zwPayload = {
-          'mingPalace': ziwei['mingPalace'],
-          'bureau': ziwei['bureau'],
-          'siHua': ziwei['siHua'],
-          'overlays': zwOverlays,
-        };
-        plan.add(_StageBlueprint(
-          stageId: 'ziwei_liunian',
-          stageTitle: '紫微流年三代叠宫合参',
-          statusLabel: '查询星曜 · 核查 $yearLabel 年流年四核心宫位三代叠宫与钦天飞化…',
-          tools: zwTools,
-          payload: zwPayload,
-          baseConfidence: 0.85,
-          systemPrompt:
-              '你是紫微斗数【北派钦天四化流年三代叠宫专职推演器】。基于工具返回的每个流年宫位正向叠宫（流年X落本命Y×大限Z）、反向归位（本命X成流年Y）、生年四化、离心自化↑（偶发外放不持久）、向心四化↓（外部协调赋予）、权忌同宫交战、流年宫飞忌直撞本命生年忌以及大限宫飞禄权引动生年忌，写 4~5 段平实、精准的简体中文紫微流年推演（共约 460~620 字，不用标题、不用列表、不用 emoji）。\n'
-              '按「流年命宫/内在安全感与家宅执着点 → 事业宫位重叠与被检验方式 → 财帛落宫与离心禄/阶段性收入 → 夫妻宫位重叠与权忌心理拉扯」顺序展开，并顺带点出与八字流年的呼应处（绝不铁口断婚变或发大财）。',
-          buildUserPrompt: (_, prev) =>
-              '目标年份：$yearLabel · 主题：${pack.intent.topic}\n'
-              '${prev.containsKey('bazi_liunian') ? '【前一步·八字流年推演结论】\n${prev['bazi_liunian']}\n\n' : ''}'
-              '【本步·紫微三代双向叠宫原子工具返回明细】\n${jsonEncode(zwPayload)}\n\n'
-              '请输出本阶段「紫微流年叠宫」推演段落：',
-        ));
-      }
-    } else if (hasPriorNatalBaseline) {
-      // 多轮追问但未提及具体年份 (例如追问“我适合创业/合伙吗？”或“感情怎么相处？”)
-      final topic = pack.intent.topic;
-      final followTools = <TianfuToolCallRecord>[];
-      final followPayload = <String, dynamic>{'topic': topic};
-
-      if (bazi != null) {
-        final su = BaziRuleEngine.evaluateStrengthWithUncertainty(bazi);
-        final by = BaziRuleEngine.checkPatternAndBingYao(bazi);
-        followPayload['baziPattern'] = {'strengthUncertainty': su, 'patternBingYao': by};
-        followTools.add(TianfuToolCallRecord(
-          agentId: 'bazi',
-          toolName: 'bazi_check_pattern_bingyao',
-          arguments: {'topic': topic},
-          resultSummary: '围绕「$topic」复核原局喜忌与十神边界',
-          categoryBadge: '检查命盘',
-          displayTitle: '$topic议题八字十神与喜忌边界复核',
-        ));
-      }
-      if (ziwei != null) {
-        final role = _topicToZiweiRole(topic);
-        final sf = ZiWeiRuleEngine.getSanFangSiZheng(ziwei, role);
-        final fly = ZiWeiRuleEngine.computeFlyingSiHua(ziwei, role);
-        followPayload['ziweiTopic'] = {'role': role, 'sanFang': sf, 'flying': fly};
-        followTools.add(TianfuToolCallRecord(
-          agentId: 'ziwei',
-          toolName: 'ziwei_flying_sihua',
-          arguments: {'from_palace': role},
-          resultSummary: '已提取$role三方四正亮度与宫干四化飞宫',
-          categoryBadge: '查询星曜',
-          displayTitle: '$role三方四正与宫干飞化结构',
-        ));
-      }
-
-      plan.add(_StageBlueprint(
-        stageId: 'followup_topic',
-        stageTitle: '$topic专题复核',
-        statusLabel: '专题核查 · 针对「$topic」调用双核宫位与飞化工具…',
-        tools: followTools,
-        payload: followPayload,
-        baseConfidence: 0.82,
-        systemPrompt:
-            '你是【专题深化推演器】。承接前序对话已确立的原局判断，围绕用户新追问的「$topic」专题，结合八字十神边界与紫微对应宫位三方四正及宫干飞化，写 2~3 段平实克制的简体中文专项分析（约 300~420 字，不用标题、不用列表、不用 emoji）。',
-        buildUserPrompt: (prior, _) =>
-            '用户追问：$question\n【前序已确立结论】\n$prior\n\n'
-            '【本步·专题工具返回】\n${jsonEncode(followPayload)}\n\n'
-            '请输出本阶段专题推演段落：',
-      ));
-    }
-
-    // -------- Group 3: 奇门遁甲辅证 (仅奇门引擎或明确涉及奇门/方位/择吉) --------
-    if (includeQiMen && qimen != null) {
-      final ys = QiMenRuleEngine.analyzeYongShen(qimen, pack.intent.topic);
-      plan.add(_StageBlueprint(
-        stageId: 'qimen_spatial',
-        stageTitle: '时家奇门空间与阻力辅证',
-        statusLabel: '奇门用神 · 核查时家奇门九宫用神生克与方位格局…',
-        tools: [
-          TianfuToolCallRecord(
-            agentId: 'qimen',
-            toolName: 'qimen_yongshen_analysis',
-            arguments: {'topic': pack.intent.topic},
-            resultSummary:
-                '${qimen['dunLabel']} · 值符${qimen['zhiFuStar']}(${qimen['zhiFuPalace']}宫) · 值使${qimen['zhiShiDoor']}',
-            categoryBadge: '奇门用神',
-            displayTitle: '时家奇门${pack.intent.topic}用神落宫与生克格局',
-          ),
-        ],
-        payload: ys,
-        baseConfidence: 0.78,
-        systemPrompt:
-            '你是【时家奇门遁甲专职推演器】。基于日干宫与主题用神宫的门星神干生克、空亡、击刑、入墓与门迫，写 1~2 段精炼克制的简体中文空间与时机辅证（约 180~260 字，不用标题、不用列表、不用 emoji）。',
-        buildUserPrompt: (_, __) =>
-            '奇门局：${qimen['dunLabel']} (${qimen['jieQi']}·${qimen['yuanName']})\n'
-            '【用神分析工具返回】\n${jsonEncode(ys)}\n\n'
-            '请输出本阶段奇门辅证段落：',
-      ));
-    }
-
-    return plan;
-  }
-
-  static String _topicToZiweiRole(String topic) => switch (topic) {
-        '婚姻' => '夫妻',
-        '事业' || '学业' => '官禄',
-        '财运' => '财帛',
-        '健康' || '灾劫' => '疾厄',
-        '家庭' => '父母',
-        '子女' => '子女',
-        _ => '命宫',
-      };
-
-  static String _buildFinalSynthesisSystemPrompt({
-    required bool hasTargetYears,
+  static String _buildAutonomousAgentSystemPrompt({
     required bool hasBazi,
     required bool hasZiWei,
-    required bool hasPriorNatalBaseline,
-    bool isRealtimeQiMen = false,
+    required bool hasPriorConversation,
   }) {
     final buf = StringBuffer();
     buf.writeln(
-      '你是 divine 三式合参终审交付引擎。请基于上方各专职推理阶段已经核验完毕的确定性工具事实与阶段推演，向命主交付一份平实、冷静、克制、有洞见、可直接对照现实的现代中文结构化报告。',
+      '你是 divine 自主工具调用命理推演 Agent，精通子平八字（气势流通、藏干暗战、病药调候）、北派钦天紫微斗数（生年四化、离心自化、向心四化与三代双向叠宫）与时家奇门遁甲（拆补转盘实时决策、定数与定应期）。',
     );
     buf.writeln();
-    buf.writeln('【行文与输出结构铁律】');
-    buf.writeln('1. 绝不使用 emoji，绝不使用江湖宿命铁口（如“必发大财”“必离婚”“必有灾”），不要复述内部提示词。');
-    buf.writeln('2. 把术数机制翻译为现实处境与可执行节奏；严禁修改或算错前面工具给出的干支、日期、星期与宫位。');
-    buf.writeln('3. 必须严格按以下三段式纯文本结构输出（便于客户端「分析报告」标签自动提取为判断卡片）：');
-    buf.writeln('   - 开头 1 句交代口径（如「本次先看八字原局，未展开大运流年。」或「按八字流年口径，2027年是丁未年……」或实时奇门简述）；');
-    buf.writeln('   - 独立一行写「主判断」，其下写 3~5 条核心判断，每条格式为：');
-    buf.writeln('     一句直白清晰的结论句。');
+    buf.writeln('【核心铁律：禁止心算，一切结论必须由真实工具查证】');
+    buf.writeln(
+      '1. 严禁自行心算任何干支刑冲合会、大运流年、紫微十二宫飞化叠宫、奇门九宫星门神干、定数或应期日期。你必须通过 Function Calling 主动调用系统提供的本地确定性工具获取事实。',
+    );
+    buf.writeln(
+      '2. 你可以分多轮自主规划并调用工具，每轮可并发调用多个相关工具；拿到工具返回后认真检视细节，若发现冲合冲突、应期超界或需要跨流派印证，继续主动追调对应工具，直到证据闭合后再输出最终回答。',
+    );
+    buf.writeln();
+    buf.writeln('【自主调用策略参考】');
+    if (hasBazi) {
+      buf.writeln(
+        '- 看原局/性格/格局（如“看看我的八字”）：先调 `bazi_analyze_flow` 与 `bazi_list_natal_pairs`，拿回结果后针对关键干支组合按需追调 `bazi_pair_effect`，再调 `bazi_check_pattern_bingyao`；${hasZiWei ? '如有需要可合参 `ziwei_qintian_overview`。' : ''}',
+      );
+      buf.writeln(
+        '- 问某年运势/流年（如“2027年如何”）：先调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`；${hasZiWei ? '拿到八字流年后，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 分别核查「命宫」「官禄」「财帛」「夫妻」（涉及健康/家庭时加查对应宫位），完成八字与紫微跨派合参。' : ''}',
+      );
+    }
+    buf.writeln(
+      '- 问近期具体行动决策、几天/多久、何时/哪天合适（如“这周想休假，休几天，什么时候休假合适”、出行/谈判/求职/找物/择日）：必须先调用 `qimen_cast_live_chart` 起当前实时奇门盘，再调用 `qimen_inspect_full_chart` 与 `qimen_decision_palaces`（必要时查单宫 `qimen_palace_detail` / `qimen_palace_relation`）；问数量/天数时调用 `qimen_estimate_quantity`；问时间点/哪天时调用 `qimen_scan_timing_window`，若定应期落到目标范围之外须结合逐日逢冲/填实节点审慎收束。',
+    );
+    if (hasPriorConversation) {
+      buf.writeln(
+        '- 本次为连续对话追问：承接上文已确立的原局/前序判断，只针对新问题增量调用必要工具，不要机械重复已说过的原局基础内容。',
+      );
+    }
+    buf.writeln();
+    buf.writeln('【最终交付报告规范（停止调用工具后输出）】');
+    buf.writeln('1. 全程使用平实、冷静、克制、有洞见的现代中文，绝不使用 emoji，绝不使用江湖宿命铁口（如“必发大财”“必离婚”“必有灾”）。');
+    buf.writeln('2. 严格采信工具返回的干支、宫位、星曜、日期与星期，绝不篡改。');
+    buf.writeln('3. 正文按以下纯文本结构交付（便于客户端「分析报告」标签自动解析为结构化卡片）：');
+    buf.writeln('   - 开篇 1 句交代本次分析口径（原局 / 某流年 / 实时奇门决策）；');
+    buf.writeln('   - 独立一行写「主判断」，下列 3~5 条核心判断，每条包含：');
+    buf.writeln('     一句直白清晰的判断结论。');
     buf.writeln('     把握：较高（或 中等偏高 / 中等）。');
-    buf.writeln('     盘面依据：简洁交代对应干支/宫位/四化/门星依据。');
-    buf.writeln('     现实表现：对应的具体现实场景与体验。');
-    if (hasTargetYears || isRealtimeQiMen) {
-      buf.writeln('     成立条件：说明该判断生效的前提条件。');
-      buf.writeln('     分辨迹象：给出命主可自我核验的现实信号。');
-    }
-    buf.writeln('   - 独立一行写「备选判断」，其下写 2~3 条次要/分支判断（同上格式）；');
-    if (isRealtimeQiMen) {
-      buf.writeln(
-        '   - 独立一行写「行动方向」，按时间顺序（如今天/周二/周三/周四…或分步骤）给出克制务实的落地行动建议，并明确说明尚未确定的前提边界（如双休/单休等）。',
-      );
-    } else if (hasTargetYears && hasBazi && hasZiWei) {
-      buf.writeln(
-        '   - 独立一行写「行动方向」，分项给出「事业：」「钱财：」「家宅：」「感情：」「健康：」的务实建议，末句用一句话点明当年最要紧的核心提醒。',
-      );
-    } else if (!hasPriorNatalBaseline && !hasTargetYears) {
-      buf.writeln(
-        '   - 在备选判断最后一条交代清楚「需要限制的条件（不把单一用神读成越多越好）」及「具体哪十年更顺、何时稳定还需结合大运流年进一步看」。',
-      );
-    } else {
-      buf.writeln('   - 独立一行写「行动方向」，紧扣追问给出 3~5 条务实可落地的建议与现实边界。');
-    }
+    buf.writeln('     盘面依据：简明列出来自工具的干支/宫位/四化/门星依据。');
+    buf.writeln('     现实表现：对应到命主日常生活/工作/关系中的具体表现。');
+    buf.writeln('     （涉及流年或具体决策时，补充「成立条件：」「分辨迹象：」）；');
+    buf.writeln('   - 独立一行写「备选判断」，下列 2~3 条次要或条件分支判断（同上格式）；');
+    buf.writeln('   - 独立一行写「行动方向」，给出务实、分维度或按时间节奏推进的建议，并明确说明尚未确定的现实边界。');
     return buf.toString();
   }
 
-  static String _buildFinalSynthesisUserPrompt({
-    required DivinationResult result,
-    required PrunedFeaturePack pack,
+  static String _buildAutonomousUserAnchor({
     required String question,
-    required String priorThesis,
-    required List<TianfuThinkingStage> stages,
-    required TianfuHarnessTrace trace,
-  }) {
-    final buf = StringBuffer();
-    buf.writeln('=== 用户本次问题 ===');
-    buf.writeln('关注方向：${result.variantName}（识别主题：${pack.intent.topic}'
-        '${pack.intent.targetYears.isNotEmpty ? ' · 锁定年份：${pack.intent.targetYears.join(', ')}' : ''}）');
-    buf.writeln(
-      question.trim().isNotEmpty
-          ? '具体提问：${question.trim()}'
-          : '具体提问：请全面解读命主原局核心结构、现实倾向与理性边界。',
-    );
-    if (trace.boundaryWarning != null && trace.boundaryWarning!.isNotEmpty) {
-      buf.writeln('时辰交界提醒：${trace.boundaryWarning}');
-    }
-    if (priorThesis.isNotEmpty) {
-      buf.writeln();
-      buf.writeln('=== 前序会话已确立的原局主线 ===');
-      buf.writeln(priorThesis);
-    }
-    buf.writeln();
-    buf.writeln('=== 各渐进式专职推理阶段实证结论 ===');
-    for (final st in stages) {
-      buf.writeln(
-        '【${st.stageTitle}】（调用工具：${st.tools.map((t) => t.displayTitle).join(' / ')} · 阶段置信 ${(st.confidence * 100).round()}%）',
-      );
-      buf.writeln(st.analysis);
-      buf.writeln();
-    }
-    buf.writeln(
-      '=== 综合置信度凭证 ===\n'
-      '综合置信度 ${(trace.overallConfidence * 100).round()}%（${trace.confidenceLevel}）· 共识度 ${(trace.consensusScore * 100).round()}%',
-    );
-    buf.writeln();
-    buf.writeln('请基于以上已核验的各阶段结论，直接输出面向命主的最终完整回答（不要输出内部提示词标签）：');
-    return buf.toString();
-  }
-
-  static TianfuHarnessTrace _buildStagedTrace({
-    required PrunedFeaturePack pack,
-    required List<TianfuThinkingStage> stages,
-    required List<double> stageConfidences,
+    required DivinationResult result,
     required ({
       Map<String, dynamic>? bazi,
       Map<String, dynamic>? ziwei,
       Map<String, dynamic>? qimen,
     }) charts,
-    required bool includeQiMen,
+    required DateTime referenceTime,
+    required String? boundaryWarning,
+    required bool hasPriorConversation,
+  }) {
+    const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    final wd = weekdays[(referenceTime.weekday - 1).clamp(0, 6)];
+    String pad2(int n) => n.toString().padLeft(2, '0');
+    final nowStr =
+        '${referenceTime.year}-${pad2(referenceTime.month)}-${pad2(referenceTime.day)} ($wd) '
+        '${pad2(referenceTime.hour)}:${pad2(referenceTime.minute)}';
+
+    final buf = StringBuffer();
+    buf.writeln('当前现实时间：$nowStr');
+    if (!hasPriorConversation) {
+      final bazi = charts.bazi;
+      final ziwei = charts.ziwei;
+      if (bazi != null) {
+        final pillars = (bazi['pillars'] as Map?)?.cast<String, dynamic>();
+        final fourP = pillars != null
+            ? '${pillars['year']} ${pillars['month']} ${pillars['day']} ${pillars['hour']}'
+            : '';
+        final gender = (bazi['gender'] as String?) ?? '';
+        final bd = (bazi['birthdate'] as String?) ?? '';
+        final bt = (bazi['birthtime'] as String?) ?? '';
+        buf.writeln(
+          '命主档案：${bd.isNotEmpty ? '阳历 $bd' : ''}${bt.isNotEmpty ? ' $bt' : ''}'
+          '${gender.isNotEmpty ? ' · $gender' : ''}'
+          '${fourP.isNotEmpty ? ' · 四柱 $fourP' : ''}'
+          '${ziwei != null ? ' · 紫微${ziwei['bureau'] ?? ''}' : '（未填时辰，无紫微盘）'}',
+        );
+      } else {
+        buf.writeln('命主档案：未录入生辰（可直接使用实时奇门工具起局问事）');
+      }
+      if (boundaryWarning != null && boundaryWarning.isNotEmpty) {
+        buf.writeln('时辰交界提醒：$boundaryWarning');
+      }
+    }
+    buf.writeln();
+    buf.writeln(
+      question.trim().isNotEmpty
+          ? '用户提问：${question.trim()}'
+          : '用户提问：请帮我看看我的八字原局。',
+    );
+    return buf.toString();
+  }
+
+  static TianfuHarnessTrace _buildAgentTrace({
+    required PrunedFeaturePack pack,
+    required List<TianfuThinkingStage> stages,
+    required List<int> calledYears,
+    required ({
+      Map<String, dynamic>? bazi,
+      Map<String, dynamic>? ziwei,
+      Map<String, dynamic>? qimen,
+    }) charts,
+    required bool hasLiveQiMen,
     required bool timeKnown,
     required bool genderKnown,
     required int elapsedMs,
     TianfuLiveChartState? liveChartState,
   }) {
+    final years = calledYears.isNotEmpty ? calledYears : pack.intent.targetYears;
+    final allStageTools = stages.expand((s) => s.tools).toList();
+    final totalTools = allStageTools.length;
+
     final baseConf = ConfidenceQuantifier.quantifyDistilled(
       hasBazi: charts.bazi != null,
       hasZiWei: charts.ziwei != null,
-      hasQiMen: includeQiMen && charts.qimen != null,
+      hasQiMen: hasLiveQiMen || charts.qimen != null,
       timeKnown: timeKnown,
       genderKnown: genderKnown,
       boundaryPenalty: pack.boundaryPenalty,
-      targetYearsCount: pack.intent.targetYears.length,
-      prunedRulesCount: pack.prunedRulesCount,
+      targetYearsCount: years.length,
+      prunedRulesCount: totalTools,
     );
 
-    final totalTools = stages.fold<int>(0, (s, st) => s + st.tools.length);
-    final avgStageConf = stageConfidences.isEmpty
-        ? baseConf.overallConfidence
-        : stageConfidences.reduce((a, b) => a + b) / stageConfidences.length;
-    final toolBoost = totalTools >= 6 ? 0.04 : (totalTools >= 2 ? 0.02 : 0.0);
-    final overall =
-        (baseConf.overallConfidence * 0.55 + avgStageConf * 0.45 + toolBoost)
-            .clamp(0.30, 0.94);
-
-    final allStageTools = stages.expand((s) => s.tools).toList();
+    final toolBoost = totalTools >= 6 ? 0.06 : (totalTools >= 2 ? 0.03 : 0.0);
+    final overall = (baseConf.overallConfidence + toolBoost).clamp(0.35, 0.94);
 
     return TianfuHarnessTrace(
       mode: TianfuInferenceMode.harness,
       topic: pack.intent.topic,
-      extractedYears: pack.intent.targetYears,
+      extractedYears: years,
       boundaryWarning: pack.boundaryWarning,
       subAgentReports: const [],
       precomputedTools: allStageTools,
@@ -1051,7 +541,7 @@ class TianfuHarnessOrchestrator {
       confidenceBreakdown: [
         ...baseConf.breakdown,
         if (stages.isNotEmpty)
-          '模块化渐进推演 ${stages.length} 阶段 · $totalTools 项确定性原子工具实证',
+          '自主 Function Calling ${stages.length} 轮 · 真实调用 $totalTools 项确定性原子工具',
       ],
       prunedRulesCount: pack.prunedRulesCount,
       prunedRulesNotes: pack.prunedRulesNotes,
@@ -1425,6 +915,23 @@ class TianfuHarnessOrchestrator {
 
   static String _summarizeToolOutput(Map<String, dynamic> obj) {
     if (obj.containsKey('error')) return '错误: ${obj['error']}';
+    if (obj.containsKey('dunLabel') && obj.containsKey('zhiFuStar')) {
+      return '${obj['dunLabel']} · ${obj['pillars'] ?? ''} · 值符${obj['zhiFuStar']} 值使${obj['zhiShiDoor']}';
+    }
+    if (obj.containsKey('overallTone')) {
+      return obj['overallTone'].toString();
+    }
+    if (obj.containsKey('useGodName') && obj['comparison'] is Map) {
+      final cmp = obj['comparison'] as Map;
+      return '${obj['useGodName']}与日干对照 · ${cmp['relationSummary'] ?? ''}';
+    }
+    if (obj.containsKey('recommendedNumbers')) {
+      return '参考数 ${obj['recommendedNumbers']} · ${obj['basis'] ?? ''}';
+    }
+    if (obj.containsKey('timingDays') && obj.containsKey('hits')) {
+      final hits = (obj['hits'] as List?) ?? const [];
+      return '定应期 ${obj['timingDays']} · 7日命中 ${hits.length} 个节点';
+    }
     if (obj.containsKey('relation')) return obj['relation'].toString();
     if (obj.containsKey('clash')) return obj['clash'].toString();
     if (obj.containsKey('combine')) return obj['combine'].toString();

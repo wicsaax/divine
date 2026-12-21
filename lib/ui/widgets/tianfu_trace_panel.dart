@@ -49,9 +49,12 @@ class _TianfuTracePanelState extends State<TianfuTracePanel> {
         ? '深度推演'
         : '极速合参';
     final durationLabel = t.formattedThinkingDuration;
+    final roundCount = t.stages.length;
     final headerText = widget.live
-        ? '思考中 · 已调用 ${t.totalToolCalls} 项规则工具'
-        : '${durationLabel.isNotEmpty ? '思考了 $durationLabel · ' : ''}置信度 $pct% (${t.confidenceLevel}) · ${t.totalToolCalls} 项工具';
+        ? '思考中 · 已自主调用 ${t.totalToolCalls} 项工具${roundCount > 0 ? ' (第 $roundCount 轮)' : ''}'
+        : '${durationLabel.isNotEmpty ? '思考了 $durationLabel · ' : ''}'
+            '${t.mode == TianfuInferenceMode.harness ? '自主调用 ${t.totalToolCalls} 项工具' : '${t.totalToolCalls} 项预计算规则'}'
+            ' · 置信度 $pct%';
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -159,43 +162,89 @@ class _TianfuTracePanelState extends State<TianfuTracePanel> {
         ));
       }
 
-      // 工具胶囊列表
+      // 工具胶囊列表（展示真实工具名、调用参数、执行耗时与确定性返回摘要）
       for (final call in st.tools) {
-        widgets.add(Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+        final argParts = <String>[];
+        call.arguments.forEach((k, v) {
+          if (v != null && v.toString().trim().isNotEmpty) {
+            argParts.add('$k=${v.toString().trim()}');
+          }
+        });
+        final argLine = argParts.join(', ');
+        widgets.add(Container(
+          margin: const EdgeInsets.only(bottom: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: widget.accent.withValues(alpha: 0.18),
+              width: 0.8,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: widget.accent.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Text(
-                  call.categoryBadge.isNotEmpty
-                      ? call.categoryBadge
-                      : call.agentId,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: widget.accent,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: widget.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      call.categoryBadge.isNotEmpty
+                          ? call.categoryBadge
+                          : call.agentId,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: widget.accent,
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      call.displayTitle.isNotEmpty
+                          ? call.displayTitle
+                          : call.toolName,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color:
+                            theme.colorScheme.onSurface.withValues(alpha: 0.9),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${call.durationMs}ms',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: theme.colorScheme.onSurfaceVariant
+                          .withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  call.displayTitle.isNotEmpty
-                      ? call.displayTitle
-                      : call.toolName,
+              if (argLine.isNotEmpty || call.resultSummary.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '${call.toolName}${argLine.isNotEmpty ? '($argLine)' : ''}'
+                  '${call.resultSummary.isNotEmpty ? ' → ${call.resultSummary}' : ''}',
                   style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.88),
+                    fontSize: 10.5,
+                    color: theme.colorScheme.onSurfaceVariant
+                        .withValues(alpha: 0.85),
+                    height: 1.38,
                   ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
+              ],
             ],
           ),
         ));

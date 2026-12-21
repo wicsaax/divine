@@ -673,9 +673,9 @@ class TianfuHarnessTrace {
       );
 }
 
-enum TianfuEventKind { status, trace, chunk }
+enum TianfuEventKind { status, trace, chunk, resetDraft }
 
-/// 流式编排事件: 阶段进度文案、工程 Trace 快照、以及 LLM 增量输出 chunk.
+/// 流式编排事件: 阶段进度文案、工程 Trace 快照、LLM 增量输出 chunk 以及工具回合前清空正文草稿信号.
 class TianfuStreamEvent {
   final TianfuEventKind kind;
   final String? statusText;
@@ -697,4 +697,7 @@ class TianfuStreamEvent {
 
   factory TianfuStreamEvent.chunk(LLMChunk chunk) =>
       TianfuStreamEvent._(kind: TianfuEventKind.chunk, chunk: chunk);
+
+  factory TianfuStreamEvent.resetDraft() =>
+      const TianfuStreamEvent._(kind: TianfuEventKind.resetDraft);
 }

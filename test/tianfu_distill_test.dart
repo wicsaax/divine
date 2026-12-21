@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:divine/core/astrology.dart';
@@ -33,6 +35,7 @@ import 'package:divine/storage/history.dart';
 import 'package:divine/tianfu/atomic_tools.dart';
 import 'package:divine/tianfu/confidence.dart';
 import 'package:divine/tianfu/distilled_prompt.dart';
+import 'package:divine/tianfu/harness_orchestrator.dart';
 import 'package:divine/tianfu/models.dart';
 import 'package:divine/tianfu/rule_pruner.dart';
 import 'package:divine/ui/screens/home_screen.dart';
@@ -1060,6 +1063,189 @@ void main() {
       expect(find.text('八字'), findsNothing);
       expect(find.text('紫微斗数'), findsNothing);
       expect(find.text('奇门遁甲'), findsNothing);
+    });
+
+    test('v1.1.0 真·自主 Function Calling 多轮 ReAct 循环、DeepSeek 思考回传与实时命盘联动',
+        () async {
+      final res = TianfuEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1996-09-01',
+        'birthtime': '04:00',
+        'gender': '男',
+      });
+
+      final capturedBodies = <Map<String, dynamic>>[];
+      var callNo = 0;
+
+      http.StreamedResponse sseResp(List<Map<String, dynamic>> chunks) {
+        final lines = StringBuffer();
+        for (final c in chunks) {
+          lines.writeln('data: ${jsonEncode(c)}');
+        }
+        lines.writeln('data: [DONE]');
+        return http.StreamedResponse(
+          Stream<List<int>>.value(utf8.encode(lines.toString())),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      }
+
+      final mockClient = MockClient.streaming((req, bodyStream) async {
+        final rawBody = await bodyStream.bytesToString();
+        capturedBodies.add(jsonDecode(rawBody) as Map<String, dynamic>);
+        callNo++;
+
+        if (callNo == 1) {
+          // 第 1 轮：模型自主思考并并发调用大运 + 流年工具
+          return sseResp([
+            {
+              'choices': [
+                {'delta': {'reasoning_content': '先查2027年大运与流年干支'}, 'finish_reason': null}
+              ]
+            },
+            {
+              'choices': [
+                {
+                  'delta': {
+                    'tool_calls': [
+                      {
+                        'index': 0,
+                        'id': 'call_dy_1',
+                        'type': 'function',
+                        'function': {'name': 'bazi_query_dayun', 'arguments': '{"ye'}
+                      }
+                    ]
+                  },
+                  'finish_reason': null
+                }
+              ]
+            },
+            {
+              'choices': [
+                {
+                  'delta': {
+                    'tool_calls': [
+                      {
+                        'index': 0,
+                        'function': {'arguments': 'ar":2027}'}
+                      },
+                      {
+                        'index': 1,
+                        'id': 'call_ln_2',
+                        'type': 'function',
+                        'function': {'name': 'bazi_query_liunian', 'arguments': '{"year":2027}'}
+                      }
+                    ]
+                  },
+                  'finish_reason': 'tool_calls'
+                }
+              ]
+            },
+          ]);
+        }
+
+        if (callNo == 2) {
+          // 第 2 轮：模型读完八字工具返回后，继续追调紫微叠宫 + 实时奇门起局
+          return sseResp([
+            {
+              'choices': [
+                {'delta': {'reasoning_content': '再核查紫微流年官禄并起实时奇门'}, 'finish_reason': null}
+              ]
+            },
+            {
+              'choices': [
+                {
+                  'delta': {
+                    'tool_calls': [
+                      {
+                        'index': 0,
+                        'id': 'call_zw_3',
+                        'type': 'function',
+                        'function': {
+                          'name': 'ziwei_query_year_overlay',
+                          'arguments': '{"year":2027,"palace_role":"官禄"}'
+                        }
+                      },
+                      {
+                        'index': 1,
+                        'id': 'call_qm_4',
+                        'type': 'function',
+                        'function': {
+                          'name': 'qimen_cast_live_chart',
+                          'arguments': '{"question":"这周休假"}'
+                        }
+                      }
+                    ]
+                  },
+                  'finish_reason': 'tool_calls'
+                }
+              ]
+            },
+          ]);
+        }
+
+        // 第 3 轮：证据收齐，直接流式输出最终报告
+        return sseResp([
+          {
+            'choices': [
+              {'delta': {'content': '主判断\n2027年为丁未流年。'}, 'finish_reason': 'stop'}
+            ]
+          },
+        ]);
+      });
+
+      final cfg = LLMConnectionOptions(
+        endpoint: 'https://api.deepseek.com/v1',
+        model: 'deepseek-flash',
+        apiKey: 'sk-test-mock',
+      );
+
+      final contentBuf = StringBuffer();
+      TianfuHarnessTrace? lastTrace;
+      await for (final ev in TianfuHarnessOrchestrator.runStream(
+        config: cfg,
+        result: res,
+        question: '2027年如何，顺便看这周休假',
+        referenceDateTime: DateTime(2026, 12, 21, 14, 0),
+        httpClient: mockClient,
+      )) {
+        if (ev.kind == TianfuEventKind.trace && ev.trace != null) {
+          lastTrace = ev.trace;
+        } else if (ev.kind == TianfuEventKind.chunk &&
+            ev.chunk?.type == LLMChunkType.content) {
+          contentBuf.write(ev.chunk!.text);
+        }
+      }
+
+      // 1. 确实发起了 3 轮独立 LLM 请求，且首轮真正传了 17 个 tools schema
+      expect(capturedBodies.length, 3);
+      final sentTools = (capturedBodies[0]['tools'] as List);
+      expect(sentTools.length, 17);
+
+      // 2. 第 2 轮请求必须带回第 1 轮 assistant(reasoning_content + tool_calls) 与 2 条真实 tool JSON
+      final r2Msgs = (capturedBodies[1]['messages'] as List).cast<Map>();
+      final r2Asst = r2Msgs.firstWhere((m) => m['role'] == 'assistant');
+      expect(r2Asst['reasoning_content'], '先查2027年大运与流年干支');
+      expect((r2Asst['tool_calls'] as List).length, 2);
+      final r2Tools = r2Msgs.where((m) => m['role'] == 'tool').toList();
+      expect(r2Tools.length, 2);
+      expect(r2Tools[0]['content'].toString(), contains('己亥'));
+      expect(r2Tools[1]['content'].toString(), contains('丁未'));
+
+      // 3. 第 3 轮请求累计携带全部 4 条真实 role:"tool" 返回
+      final r3Tools = (capturedBodies[2]['messages'] as List)
+          .cast<Map>()
+          .where((m) => m['role'] == 'tool')
+          .toList();
+      expect(r3Tools.length, 4);
+
+      // 4. Trace 与实时命盘已由真实工具调用自动更新
+      expect(lastTrace, isNotNull);
+      expect(lastTrace!.totalToolCalls, 4);
+      expect(lastTrace.liveChartState?.activeYear, 2027);
+      expect(lastTrace.liveChartState?.activeLiuNianGz, '丁未');
+      expect(lastTrace.liveChartState?.activeDaYunGz, '己亥');
+      expect(lastTrace.liveChartState?.liveQiMenChart, isNotNull);
+      expect(contentBuf.toString(), contains('丁未流年'));
     });
   });
 }

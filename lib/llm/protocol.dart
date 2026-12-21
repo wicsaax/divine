@@ -110,16 +110,45 @@ class LLMChunk {
   const LLMChunk(this.type, this.text);
 }
 
+class SseToolCallDelta {
+  final int index;
+  final String? id;
+  final String? name;
+  final String argumentsFragment;
+
+  const SseToolCallDelta({
+    required this.index,
+    this.id,
+    this.name,
+    this.argumentsFragment = '',
+  });
+}
+
 class SseParseResult {
   final List<LLMChunk> chunks;
+  final List<SseToolCallDelta> toolCallDeltas;
   final String? finishReason;
   final bool done;
 
   const SseParseResult({
     this.chunks = const [],
+    this.toolCallDeltas = const [],
     this.finishReason,
     this.done = false,
   });
+}
+
+class LLMStreamTurnEvent {
+  final LLMChunk? chunk;
+  final LLMTurnResponse? completedTurn;
+
+  const LLMStreamTurnEvent._({this.chunk, this.completedTurn});
+
+  factory LLMStreamTurnEvent.chunk(LLMChunk c) =>
+      LLMStreamTurnEvent._(chunk: c);
+
+  factory LLMStreamTurnEvent.completed(LLMTurnResponse resp) =>
+      LLMStreamTurnEvent._(completedTurn: resp);
 }
 
 class LLMToolCall {
@@ -290,6 +319,7 @@ class LLMProtocol {
         rawFinish is String && rawFinish.isNotEmpty ? rawFinish : null;
     final delta = first['delta'] as Map?;
     final chunks = <LLMChunk>[];
+    final toolCallDeltas = <SseToolCallDelta>[];
     if (delta != null) {
       final reasoning = delta['reasoning_content'];
       if (reasoning is String && reasoning.isNotEmpty) {
@@ -299,8 +329,31 @@ class LLMProtocol {
       if (content is String && content.isNotEmpty) {
         chunks.add(LLMChunk(LLMChunkType.content, content));
       }
+      final rawToolCalls = delta['tool_calls'];
+      if (rawToolCalls is List) {
+        for (var i = 0; i < rawToolCalls.length; i++) {
+          final item = rawToolCalls[i];
+          if (item is! Map) continue;
+          final idxRaw = item['index'];
+          final idx = idxRaw is int ? idxRaw : (idxRaw is num ? idxRaw.toInt() : i);
+          final id = item['id']?.toString();
+          final fn = item['function'] as Map?;
+          final name = fn?['name']?.toString();
+          final argsFrag = fn?['arguments']?.toString() ?? '';
+          toolCallDeltas.add(SseToolCallDelta(
+            index: idx,
+            id: (id != null && id.isNotEmpty) ? id : null,
+            name: (name != null && name.isNotEmpty) ? name : null,
+            argumentsFragment: argsFrag,
+          ));
+        }
+      }
     }
-    return SseParseResult(chunks: chunks, finishReason: finishReason);
+    return SseParseResult(
+      chunks: chunks,
+      toolCallDeltas: toolCallDeltas,
+      finishReason: finishReason,
+    );
   }
 
   /// 解析非流式 `/chat/completions` JSON 响应 (支持 `content`, `reasoning_content`, `tool_calls`).
@@ -410,13 +463,18 @@ class LLMProtocol {
     }
   }
 
-  /// 纯 Dart 流式调用.
-  static Stream<LLMChunk> streamChat(
+  /// 纯 Dart 流式单轮调用 (完整支持 Function Calling `tools` + 思考链流式 + 增量 `tool_calls` 拼接).
+  /// 边流式产出 `LLMStreamTurnEvent.chunk(...)`, 结束时产出包含完整 `content / reasoning / toolCalls` 的
+  /// `LLMStreamTurnEvent.completed(LLMTurnResponse)` 供多轮 ReAct Agent 循环继续回传 `role: "tool"`.
+  static Stream<LLMStreamTurnEvent> streamChatTurn(
     LLMConnectionOptions cfg,
     List<Map<String, dynamic>> messages, {
     int? maxTokensOverride,
     double? temperatureOverride,
     ReasoningEffort? reasoningEffortOverride,
+    List<Map<String, dynamic>>? tools,
+    dynamic toolChoice,
+    http.Client? httpClient,
   }) async* {
     if (!cfg.isReady) {
       throw LLMException('LLM 还未配置, 请先到「设置」完成配置.');
@@ -431,6 +489,8 @@ class LLMProtocol {
       maxTokensOverride: maxTokensOverride,
       temperatureOverride: temperatureOverride,
       reasoningEffortOverride: reasoningEffortOverride,
+      tools: tools,
+      toolChoice: toolChoice,
     ));
 
     final req = http.Request('POST', url);
@@ -441,7 +501,8 @@ class LLMProtocol {
     req.headers['Accept'] = 'text/event-stream';
     req.body = body;
 
-    final client = http.Client();
+    final ownClient = httpClient == null;
+    final client = httpClient ?? http.Client();
     try {
       final resp = await client.send(req);
       if (resp.statusCode != 200) {
@@ -456,32 +517,102 @@ class LLMProtocol {
           .transform(utf8.decoder)
           .transform(const LineSplitter());
 
+      final contentBuf = StringBuffer();
+      final reasoningBuf = StringBuffer();
+      final tcIds = <int, String>{};
+      final tcNames = <int, StringBuffer>{};
+      final tcArgs = <int, StringBuffer>{};
       String? finishReason;
+
       await for (final raw in lines) {
         final parsed = parseSseLine(raw);
         if (parsed.finishReason != null) {
           finishReason = parsed.finishReason;
         }
         for (final chunk in parsed.chunks) {
-          yield chunk;
+          if (chunk.type == LLMChunkType.reasoning) {
+            reasoningBuf.write(chunk.text);
+          } else {
+            contentBuf.write(chunk.text);
+          }
+          yield LLMStreamTurnEvent.chunk(chunk);
+        }
+        for (final td in parsed.toolCallDeltas) {
+          if (td.id != null) {
+            tcIds[td.index] = td.id!;
+          }
+          if (td.name != null) {
+            (tcNames[td.index] ??= StringBuffer()).write(td.name!);
+          }
+          if (td.argumentsFragment.isNotEmpty) {
+            (tcArgs[td.index] ??= StringBuffer()).write(td.argumentsFragment);
+          }
         }
         if (parsed.done) break;
       }
-      if (finishReason == 'length') {
-        throw LLMException(
-          '输出达到 Max tokens 上限，可点「继续」接着生成，或在设置中调大 Max tokens。',
-        );
+
+      final sortedIdx = <int>{
+        ...tcIds.keys,
+        ...tcNames.keys,
+        ...tcArgs.keys,
+      }.toList()
+        ..sort();
+      final toolCalls = <LLMToolCall>[];
+      for (final idx in sortedIdx) {
+        final name = tcNames[idx]?.toString().trim() ?? '';
+        if (name.isEmpty) continue;
+        toolCalls.add(LLMToolCall(
+          id: tcIds[idx] ?? 'call_$idx',
+          name: name,
+          argumentsJson: tcArgs[idx]?.toString() ?? '{}',
+        ));
       }
-      if (finishReason == 'insufficient_system_resource') {
-        throw LLMException(
-          'DeepSeek 服务器繁忙 (insufficient_system_resource)，请稍后重试或点「继续」。',
-        );
+
+      if (toolCalls.isEmpty) {
+        if (finishReason == 'length') {
+          throw LLMException(
+            '输出达到 Max tokens 上限，可点「继续」接着生成，或在设置中调大 Max tokens。',
+          );
+        }
+        if (finishReason == 'insufficient_system_resource') {
+          throw LLMException(
+            'DeepSeek 服务器繁忙 (insufficient_system_resource)，请稍后重试或点「继续」。',
+          );
+        }
+        if (finishReason == 'content_filter') {
+          throw LLMException('输出触发内容安全过滤 (content_filter)。');
+        }
       }
-      if (finishReason == 'content_filter') {
-        throw LLMException('输出触发内容安全过滤 (content_filter)。');
-      }
+
+      yield LLMStreamTurnEvent.completed(LLMTurnResponse(
+        content: contentBuf.toString(),
+        reasoning: reasoningBuf.toString(),
+        toolCalls: toolCalls,
+        finishReason: finishReason,
+      ));
     } finally {
-      client.close();
+      if (ownClient) client.close();
+    }
+  }
+
+  /// 纯 Dart 流式调用.
+  static Stream<LLMChunk> streamChat(
+    LLMConnectionOptions cfg,
+    List<Map<String, dynamic>> messages, {
+    int? maxTokensOverride,
+    double? temperatureOverride,
+    ReasoningEffort? reasoningEffortOverride,
+  }) async* {
+    await for (final ev in streamChatTurn(
+      cfg,
+      messages,
+      maxTokensOverride: maxTokensOverride,
+      temperatureOverride: temperatureOverride,
+      reasoningEffortOverride: reasoningEffortOverride,
+    )) {
+      if (ev.chunk != null) {
+        yield ev.chunk!;
+      }
     }
   }
 }

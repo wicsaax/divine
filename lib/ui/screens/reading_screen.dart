@@ -449,6 +449,9 @@ class _ReadingScreenState extends State<ReadingScreen> {
               _streamingTrace = ev.trace;
               _mergeLiveChartState(ev.trace?.liveChartState);
             });
+          case TianfuEventKind.resetDraft:
+            contentBuf.clear();
+            setState(() => _streamingText = '');
           case TianfuEventKind.chunk:
             final chunk = ev.chunk!;
             if (chunk.type == LLMChunkType.reasoning) {

@@ -15,7 +15,7 @@ const _kFgNotification = 'app_fg_notification';
 const _kStreaming = 'app_streaming';
 const _kSaveHistory = 'app_save_history';
 const _kDefaultEngine = 'app_default_engine';
-const _kTianfuMode = 'app_tianfu_mode';
+const _kTianfuMode = 'app_reasoning_mode_v2';
 const _kActiveProfileId = 'app_active_profile_id';
 
 enum AppThemeMode { system, light, dark }

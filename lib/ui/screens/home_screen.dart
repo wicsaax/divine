@@ -696,6 +696,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 _streamingTrace = ev.trace;
                 _mergeLiveChartState(ev.trace?.liveChartState);
               });
+            case TianfuEventKind.resetDraft:
+              contentBuf.clear();
+              setState(() => _streamingText = '');
             case TianfuEventKind.chunk:
               final chunk = ev.chunk!;
               if (chunk.type == LLMChunkType.reasoning) {
@@ -1732,7 +1735,7 @@ class _HomeScreenState extends State<HomeScreen> {
               accent: _kBrandAccent,
               initialExpanded: false,
             ),
-          if (m.reasoning.isNotEmpty)
+          if (m.reasoning.isNotEmpty && (trace == null || trace.stages.isEmpty))
             _ReasoningAccordion(text: m.reasoning),
           if (m.content.isNotEmpty)
             Padding(
@@ -1865,7 +1868,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-          if (_streamingReasoning.isNotEmpty)
+          if (_streamingReasoning.isNotEmpty &&
+              (_streamingTrace == null || _streamingTrace!.stages.isEmpty))
             _ReasoningAccordion(
               text: _streamingReasoning,
               initialExpanded: _streamingText.isEmpty,
