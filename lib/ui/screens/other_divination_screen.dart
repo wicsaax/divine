@@ -1,5 +1,5 @@
 // 「随手一占」精选高频占卜页：保留除主工作台三式（八字 / 紫微斗数 / 奇门遁甲）外
-// 最常用的 5 种经典轻占卜工具（是否占卜、塔罗、周易六爻、梅花易数、解梦），与 HomeOS / 鸿蒙端统一。
+// 最常用的 5 种经典轻占卜工具（是否占卜、塔罗、周易六爻、梅花易数、解梦）。
 
 import 'package:flutter/material.dart';
 
@@ -58,7 +58,7 @@ class _OtherDivinationScreenState extends State<OtherDivinationScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('这种占卜需要配置 AI 模型'),
-          content: Text('${engine.nameZh} 没有可独立呈现的结果，需先配置模型或绑定 HomeOS 才能解读。现在去设置吗？'),
+          content: Text('${engine.nameZh} 没有可独立呈现的结果，需先在设置中配置 AI 模型 API 才能解读。现在去设置吗？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),

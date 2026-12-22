@@ -23,7 +23,6 @@ import 'core/ziwei.dart';
 import 'i18n/strings.dart';
 import 'llm/config.dart';
 import 'storage/app_settings.dart';
-import 'storage/homeos_sync.dart';
 import 'storage/prompt_store.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/theme/tianfu_theme.dart';
@@ -68,22 +67,12 @@ void main() async {
   AppSettings.instance.addListener(() {
     S.setLocale(AppSettings.instance.locale);
   });
-  try {
-    await HomeOsSyncService.instance.init();
-  } catch (e, st) {
-    debugPrint('HomeOsSyncService.init failed: $e\n$st');
-  }
   LLMConfig config;
   try {
     config = await LLMConfigStore.load();
   } catch (e, st) {
     debugPrint('LLMConfigStore.load failed: $e\n$st');
     config = LLMConfig();
-  }
-  if (!config.isReady && HomeOsSyncService.instance.isLinked) {
-    config = HomeOsSyncService.instance.buildProxyLlmConfig() ?? config;
-  } else if (config.isHomeOsProxy && HomeOsSyncService.instance.isLinked) {
-    config = HomeOsSyncService.instance.buildProxyLlmConfig() ?? config;
   }
   runApp(DivineApp(initialConfig: config));
 }

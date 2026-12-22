@@ -5,8 +5,6 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'homeos_sync.dart';
-
 const String _kMemoryKey = 'divine_memory_v1';
 
 class MemoryEvent {
@@ -102,7 +100,6 @@ class MemoryStore {
       _kMemoryKey,
       jsonEncode(all.map((e) => e.toJson()).toList()),
     );
-    HomeOsSyncService.instance.pushMemory(event);
   }
 
   static Future<void> delete(String id) async {
@@ -113,7 +110,6 @@ class MemoryStore {
       _kMemoryKey,
       jsonEncode(all.map((e) => e.toJson()).toList()),
     );
-    HomeOsSyncService.instance.pushDeleteMemory(id);
   }
 
   /// 将某命主的记忆组装为紧凑 Prompt 锚点，供 Agent 跨会话参考。

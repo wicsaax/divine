@@ -5,8 +5,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'homeos_sync.dart';
-
 const String _kProfilesKey = 'birth_profiles_v1';
 
 class BirthProfile {
@@ -117,7 +115,6 @@ class ProfileStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kProfilesKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
-    HomeOsSyncService.instance.pushProfile(p);
   }
 
   static Future<void> delete(String id) async {
@@ -126,7 +123,6 @@ class ProfileStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kProfilesKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
-    HomeOsSyncService.instance.pushDeleteProfile(id);
   }
 
   /// 生成简单 ID (时间戳, 够用).

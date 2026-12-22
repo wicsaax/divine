@@ -17,7 +17,6 @@ import '../../llm/config.dart';
 import '../../llm/stream_service.dart';
 import '../../storage/app_settings.dart';
 import '../../storage/history.dart';
-import '../../storage/homeos_sync.dart';
 import '../../storage/memory_store.dart';
 import '../../storage/profile.dart';
 import '../../storage/prompt_store.dart';
@@ -94,8 +93,6 @@ class _HomeScreenState extends State<HomeScreen> {
   int? _chartInitialTab;
   StateSetter? _modalSheetSetState;
   bool _autoOpenedDefault = false;
-  String? _syncedUsername;
-  bool _reloadingFromSync = false;
 
   static const Map<TianfuScenario, List<List<_PromptExample>>> _scenarioPrompts = {
     TianfuScenario.recentDecisions: [
@@ -139,10 +136,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _syncedUsername = HomeOsSyncService.instance.session?.username;
     _bootstrap();
     AppSettings.instance.addListener(_onSettingsChanged);
-    HomeOsSyncService.instance.addListener(_onHomeOsSyncChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_autoOpenedDefault) return;
       final defaultId = AppSettings.instance.defaultEngine;
@@ -164,83 +159,43 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
-  void _onHomeOsSyncChanged() {
-    if (!mounted) return;
-    final svc = HomeOsSyncService.instance;
-    final curUser = svc.session?.username;
-    final accountChanged = curUser != _syncedUsername;
-    if (accountChanged) {
-      _syncedUsername = curUser;
-      // 严格账号隔离：切换或解绑账号时清空当前屏幕对话态
-      if (_streaming) _stopStreaming();
-      _messages.clear();
-      _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
-      _sessionTitle = '';
-      _sessionFavorite = false;
-      _activeResult = null;
-      _liveChartState = null;
-      _chartSteps = [];
-      _activeChartStepIndex = 0;
-      _error = null;
-    }
-    if (svc.isLinked) {
-      final proxyCfg = svc.buildProxyLlmConfig();
-      if (proxyCfg != null && (!_config.isReady || _config.isHomeOsProxy)) {
-        _config = proxyCfg;
-      }
-    } else if (_config.isHomeOsProxy) {
-      _config = LLMConfig();
-    }
-    if (!svc.syncing && !_reloadingFromSync) {
-      _reloadAllFromDisk();
-    } else {
-      setState(() {});
-    }
-  }
-
   Future<void> _reloadAllFromDisk() async {
-    _reloadingFromSync = true;
-    try {
-      final profiles = await ProfileStore.loadAll();
-      final history = await HistoryStore.loadAll();
-      if (!mounted) return;
+    final profiles = await ProfileStore.loadAll();
+    final history = await HistoryStore.loadAll();
+    if (!mounted) return;
 
-      BirthProfile? picked;
-      final savedPid = AppSettings.instance.activeProfileId;
-      if (savedPid != null && savedPid.isNotEmpty) {
-        for (final p in profiles) {
-          if (p.id == savedPid) {
-            picked = p;
-            break;
-          }
+    BirthProfile? picked;
+    final savedPid = AppSettings.instance.activeProfileId;
+    if (savedPid != null && savedPid.isNotEmpty) {
+      for (final p in profiles) {
+        if (p.id == savedPid) {
+          picked = p;
+          break;
         }
       }
-      picked ??= profiles.isNotEmpty ? profiles.first : null;
-
-      setState(() {
-        _profiles = profiles;
-        _activeProfile = picked;
-        _history = history.reversed.toList();
-        if (_messages.isEmpty) {
-          if (picked != null) {
-            _rebuildBaseChartForProfile(picked);
-          } else {
-            _activeResult = null;
-            _liveChartState = null;
-            _chartSteps = [];
-            _activeChartStepIndex = 0;
-          }
-        }
-      });
-    } finally {
-      _reloadingFromSync = false;
     }
+    picked ??= profiles.isNotEmpty ? profiles.first : null;
+
+    setState(() {
+      _profiles = profiles;
+      _activeProfile = picked;
+      _history = history.reversed.toList();
+      if (_messages.isEmpty) {
+        if (picked != null) {
+          _rebuildBaseChartForProfile(picked);
+        } else {
+          _activeResult = null;
+          _liveChartState = null;
+          _chartSteps = [];
+          _activeChartStepIndex = 0;
+        }
+      }
+    });
   }
 
   @override
   void dispose() {
     AppSettings.instance.removeListener(_onSettingsChanged);
-    HomeOsSyncService.instance.removeListener(_onHomeOsSyncChanged);
     _activeSub?.cancel();
     _inputCtl.dispose();
     _inputFocus.dispose();
@@ -250,16 +205,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _bootstrap() async {
     await _reloadAllFromDisk();
-    if (HomeOsSyncService.instance.isLinked) {
-      final proxyCfg = HomeOsSyncService.instance.buildProxyLlmConfig();
-      if (proxyCfg != null && (!_config.isReady || _config.isHomeOsProxy)) {
-        if (mounted) setState(() => _config = proxyCfg);
-      }
-      final ok = await HomeOsSyncService.instance.syncAll();
-      if (ok && mounted) {
-        await _reloadAllFromDisk();
-      }
-    }
   }
 
   void _rebuildBaseChartForProfile(BirthProfile profile) {
@@ -436,7 +381,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _selectProfile(BirthProfile p) async {
     await AppSettings.instance.setActiveProfileId(p.id);
-    HomeOsSyncService.instance.pushSettings({'activeProfileId': p.id});
     if (!mounted) return;
     setState(() {
       _activeProfile = p;
@@ -846,33 +790,27 @@ class _HomeScreenState extends State<HomeScreen> {
     if (text.isEmpty) return;
 
     if (!_config.isReady) {
-      final choice = await showDialog<String>(
+      final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('先连接模型或 HomeOS'),
+          title: const Text('先配置 AI 模型'),
           content: const Text(
-            '绑定 HomeOS 账号即可免填 API Key 并与桌面端共享全部对话；也可以去「设置」手动填写自定义 LLM API Key。',
+            '请先前往「设置」填写你的 LLM 接口地址与 API Key（支持 DeepSeek、OpenAI 及兼容接口）。',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, 'cancel'),
+              onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消'),
             ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'settings'),
-              child: const Text('手动配置 Key'),
-            ),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, 'homeos'),
-              child: const Text('绑定 HomeOS'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('去设置'),
             ),
           ],
         ),
       );
-      if (choice == 'settings') {
+      if (go == true) {
         await _openSettings();
-      } else if (choice == 'homeos') {
-        await _showHomeOsLoginDialog();
       }
       return;
     }
@@ -1334,11 +1272,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-        // HomeOS 云同步账号卡片 (多端共享 + 严格账号隔离)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-          child: _buildHomeOsAccountCard(pal, isDrawer: isDrawer),
-        ),
         // 当前生辰档案切换项
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1498,426 +1431,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildHomeOsAccountCard(TianfuPalette pal, {required bool isDrawer}) {
-    final svc = HomeOsSyncService.instance;
-    final sess = svc.session;
-    if (svc.isLinked && sess != null) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(11),
-        onTap: () {
-          if (isDrawer) Navigator.of(context).pop();
-          _showHomeOsAccountSheet();
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: pal.surface,
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: pal.borderSubtle),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: svc.lastError != null
-                      ? pal.brandAmber
-                      : const Color(0xFF22C55E),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      sess.displayName.isNotEmpty
-                          ? sess.displayName
-                          : sess.username,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: pal.foreground,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      svc.syncing
-                          ? '正在同步云端对话…'
-                          : '@${sess.username} · HomeOS 云同步',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: pal.mutedForeground,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              if (svc.syncing)
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: pal.mutedForeground,
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: '立即同步',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  icon: Icon(
-                    Icons.sync_rounded,
-                    size: 16,
-                    color: pal.mutedForeground,
-                  ),
-                  onPressed: () async {
-                    final ok = await HomeOsSyncService.instance.syncAll();
-                    if (!mounted) return;
-                    if (ok) {
-                      await _reloadAllFromDisk();
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已同步 HomeOS 云端账号与对话')),
-                      );
-                    } else if (HomeOsSyncService.instance.lastError != null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(HomeOsSyncService.instance.lastError!),
-                        ),
-                      );
-                    }
-                  },
-                ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(11),
-      onTap: () {
-        if (isDrawer) Navigator.of(context).pop();
-        _showHomeOsLoginDialog();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: pal.surface,
-          borderRadius: BorderRadius.circular(11),
-          border: Border.all(color: pal.borderSubtle),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.cloud_sync_outlined, size: 16, color: pal.brandAmber),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '连接 HomeOS 账号',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: pal.foreground,
-                    ),
-                  ),
-                  Text(
-                    '跨端同步对话 · 账号隔离 · 免填 Key',
-                    style: TextStyle(fontSize: 10.5, color: pal.mutedForeground),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, size: 16, color: pal.placeholder),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showHomeOsAccountSheet() async {
-    final svc = HomeOsSyncService.instance;
-    final sess = svc.session;
-    if (sess == null) {
-      await _showHomeOsLoginDialog();
-      return;
-    }
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      builder: (ctx) {
-        final pal = TianfuPalette.of(ctx);
-        final lastStr = svc.lastSyncAt != null
-            ? DateFormat('MM-dd HH:mm:ss').format(svc.lastSyncAt!)
-            : '尚未同步';
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.verified_user_outlined,
-                      size: 20, color: pal.brandAmber),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${sess.displayName} (@${sess.username})',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: pal.foreground,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '当前线路：${svc.activeBaseUrl}',
-                style: TextStyle(fontSize: 12.5, color: pal.mutedForeground),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '最近同步：$lastStr（本账号对话、档案与记忆已与其他账号隔离）',
-                style: TextStyle(fontSize: 12, color: pal.mutedForeground),
-              ),
-              if (svc.lastError != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  svc.lastError!,
-                  style: const TextStyle(fontSize: 12, color: Color(0xFFEF4444)),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.sync_rounded, size: 17),
-                      label: const Text('立即同步'),
-                      onPressed: () async {
-                        Navigator.of(ctx).pop();
-                        final ok = await HomeOsSyncService.instance.syncAll();
-                        if (!mounted) return;
-                        if (ok) await _reloadAllFromDisk();
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(ok
-                                ? '云端同步完成'
-                                : (HomeOsSyncService.instance.lastError ??
-                                    '同步失败')),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.swap_horiz_rounded, size: 17),
-                      label: const Text('切换账号'),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        _showHomeOsLoginDialog();
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFFEF4444),
-                ),
-                icon: const Icon(Icons.logout_rounded, size: 17),
-                label: const Text('退出并清空本机该账号缓存'),
-                onPressed: () async {
-                  Navigator.of(ctx).pop();
-                  await HomeOsSyncService.instance
-                      .unlinkAccount(clearLocalData: true);
-                  if (!mounted) return;
-                  await _reloadAllFromDisk();
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已解绑 HomeOS 账号并清空本机缓存')),
-                  );
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _showHomeOsLoginDialog() async {
-    final prev = HomeOsSyncService.instance.session;
-    final serverCtl = TextEditingController(
-      text: prev?.activeBaseUrl.isNotEmpty == true
-          ? prev!.activeBaseUrl
-          : (prev?.lanUrl ?? ''),
-    );
-    final wanCtl = TextEditingController(text: prev?.wanUrl ?? '');
-    final userCtl = TextEditingController(text: prev?.username ?? '');
-    final passCtl = TextEditingController();
-    final totpCtl = TextEditingController();
-    bool needTotp = false;
-    bool busy = false;
-    String? errMsg;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: !busy,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) {
-          final pal = TianfuPalette.of(ctx);
-          return AlertDialog(
-            backgroundColor: pal.surface,
-            title: const Text('登录 HomeOS 同步账号'),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 360,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '登录自己的 HomeOS 账号后，档案、历史对话、收藏、记忆与关注将与桌面端实时互通，且自动隔离家庭其他成员数据。',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: pal.mutedForeground,
-                        height: 1.45,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: serverCtl,
-                      decoration: const InputDecoration(
-                        labelText: 'HomeOS 服务器地址 *',
-                        hintText: 'https://your-homeos-domain 或内网地址',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: wanCtl,
-                      decoration: const InputDecoration(
-                        labelText: '备用公网 / 内网地址（可选）',
-                        hintText: '外出自动切换线路',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: userCtl,
-                      decoration: const InputDecoration(
-                        labelText: 'HomeOS 用户名 *',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: passCtl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: '密码 *',
-                      ),
-                    ),
-                    if (needTotp) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: totpCtl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: '6 位 2FA 动态验证码 *',
-                        ),
-                      ),
-                    ],
-                    if (errMsg != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errMsg!,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFFEF4444),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: busy ? null : () => Navigator.of(ctx).pop(),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        setDlgState(() {
-                          busy = true;
-                          errMsg = null;
-                        });
-                        final res = await HomeOsSyncService.instance.login(
-                          serverUrl: serverCtl.text,
-                          wanUrl: wanCtl.text,
-                          username: userCtl.text,
-                          password: passCtl.text,
-                          totpCode: totpCtl.text,
-                        );
-                        if (!ctx.mounted) return;
-                        if (res.ok) {
-                          Navigator.of(ctx).pop();
-                          if (mounted) {
-                            await _reloadAllFromDisk();
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(res.message)),
-                              );
-                            }
-                          }
-                        } else {
-                          setDlgState(() {
-                            busy = false;
-                            if (res.requireTotp) needTotp = true;
-                            errMsg = res.message;
-                          });
-                        }
-                      },
-                child: busy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('登录并同步'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    serverCtl.dispose();
-    wanCtl.dispose();
-    userCtl.dispose();
-    passCtl.dispose();
-    totpCtl.dispose();
-  }
-
   Widget _sidebarNavItem(
     TianfuPalette pal, {
     required IconData icon,
@@ -2070,9 +1583,7 @@ class _HomeScreenState extends State<HomeScreen> {
             '${_activeProfile!.birthDate != null ? '  ${_activeProfile!.birthDate}' : ''}'
             '${_activeProfile!.birthTime != null ? ' ${_activeProfile!.birthTime}' : ''}';
 
-    final connLabel = !_config.isReady
-        ? '未配置模型'
-        : (_config.isHomeOsProxy ? 'Proxy · 在线' : _config.model);
+    final connLabel = !_config.isReady ? '未配置模型' : _config.model;
 
     return Container(
       height: 52,
@@ -2941,22 +2452,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           pal,
                           label: '深度推演',
                           selected: isDeep,
-                          onTap: () {
-                            settings.setTianfuMode(TianfuInferenceMode.harness);
-                            HomeOsSyncService.instance
-                                .pushSettings({'tianfuMode': 'harness'});
-                          },
+                          onTap: () => settings
+                              .setTianfuMode(TianfuInferenceMode.harness),
                         ),
                         _modeChip(
                           pal,
                           label: '快速问答',
                           selected: !isDeep,
-                          onTap: () {
-                            settings
-                                .setTianfuMode(TianfuInferenceMode.distilled);
-                            HomeOsSyncService.instance
-                                .pushSettings({'tianfuMode': 'distilled'});
-                          },
+                          onTap: () => settings
+                              .setTianfuMode(TianfuInferenceMode.distilled),
                         ),
                       ],
                     ),

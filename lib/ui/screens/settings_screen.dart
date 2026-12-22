@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -303,34 +302,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
-                if (kIsWeb && Uri.base.path.startsWith('/app/divine'))
-                  ChoiceChip(
-                    label: const Text('HomeOS 内置 DeepSeek (免 Key)'),
-                    selected: _keyCtl.text.trim() == homeOsProxyApiKey,
-                    onSelected: (_) {
-                      setState(() {
-                        _endpointCtl.text =
-                            Uri.base.resolve('/app/divine/api/v1').toString();
-                        _modelCtl.text = defaultDeepSeekModel;
-                        _keyCtl.text = homeOsProxyApiKey;
-                        _maxTokCtl.text = '$defaultMaxTokens';
-                        _reasoningEffort = ReasoningEffort.auto;
-                        _testResultOk = null;
-                        _testResultErr = null;
-                      });
-                    },
-                  ),
                 ...presets.map((p) => _PresetChip(
                       preset: p,
                       selected: _endpointCtl.text == p.endpoint &&
-                          _modelCtl.text == p.model &&
-                          _keyCtl.text.trim() != homeOsProxyApiKey,
-                      onTap: () {
-                        if (_keyCtl.text.trim() == homeOsProxyApiKey) {
-                          _keyCtl.clear();
-                        }
-                        _applyPreset(p);
-                      },
+                          _modelCtl.text == p.model,
+                      onTap: () => _applyPreset(p),
                     )),
               ],
             ),

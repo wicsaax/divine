@@ -12,7 +12,6 @@ import 'package:http/http.dart' as http;
 
 const String defaultDeepSeekEndpoint = 'https://api.deepseek.com/v1';
 const String defaultDeepSeekModel = 'deepseek-flash';
-const String homeOsProxyApiKey = 'homeos-builtin';
 const int defaultMaxTokens = 8192;
 
 const Set<String> _legacyDeepSeekFlashModels = {
@@ -87,17 +86,14 @@ class LLMConnectionOptions {
     this.extraHeaders = const {},
   });
 
-  bool get isHomeOsProxy => apiKey == homeOsProxyApiKey;
-
   bool get isReady =>
-      (apiKey.isNotEmpty || isHomeOsProxy) &&
+      apiKey.isNotEmpty &&
       endpoint.isNotEmpty &&
       model.isNotEmpty;
 
   bool get isDeepSeek => isDeepSeekConfig(endpoint, model);
 
   String get maskedKey {
-    if (isHomeOsProxy) return '(HomeOS 内置代理)';
     if (apiKey.isEmpty) return '(未设置)';
     if (apiKey.length <= 8) return '*' * apiKey.length;
     return '${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}';
@@ -441,7 +437,7 @@ class LLMProtocol {
       'Content-Type': 'application/json',
       ...cfg.extraHeaders,
     };
-    if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
+    if (cfg.apiKey.isNotEmpty) {
       headers['Authorization'] = 'Bearer ${cfg.apiKey}';
     }
     try {
@@ -500,7 +496,7 @@ class LLMProtocol {
     if (cfg.extraHeaders.isNotEmpty) {
       req.headers.addAll(cfg.extraHeaders);
     }
-    if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
+    if (cfg.apiKey.isNotEmpty) {
       req.headers['Authorization'] = 'Bearer ${cfg.apiKey}';
     }
     req.headers['Content-Type'] = 'application/json';

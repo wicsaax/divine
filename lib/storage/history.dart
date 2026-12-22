@@ -7,7 +7,6 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/divination.dart';
-import 'homeos_sync.dart';
 
 const String _kHistoryKey = 'divine_history_v1';
 const int _kHistoryLimit = 100;
@@ -157,7 +156,6 @@ class HistoryStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistoryKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
-    HomeOsSyncService.instance.pushSession(r);
   }
 
   static Future<void> deleteById(String id) async {
@@ -166,7 +164,6 @@ class HistoryStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistoryKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
-    HomeOsSyncService.instance.pushDeleteSession(id);
   }
 
   static Future<void> clear() async {

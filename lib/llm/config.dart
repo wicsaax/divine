@@ -3,11 +3,7 @@
 // API key 通过 flutter_secure_storage 存到系统 keychain (iOS) / keystore (Android).
 // 其他非敏感字段走 shared_preferences (key/value, 写入 plist/SharedPreferences).
 
-import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'protocol.dart';
@@ -109,42 +105,7 @@ class LLMConfigStore {
       }
     }
     cfg.apiKey = key;
-    if (kIsWeb && Uri.base.path.startsWith('/app/divine')) {
-      if (cfg.isHomeOsProxy) {
-        cfg.endpoint = Uri.base.resolve('/app/divine/api/v1').toString();
-      } else if (cfg.apiKey.isEmpty) {
-        final auto = await detectHomeOsProxy();
-        if (auto != null) return auto;
-      }
-    }
     return cfg;
-  }
-
-  /// 检测当前 Web 宿主是否为 HomeOS (`/app/divine/`) 且已提供内置 DeepSeek 免密代理.
-  static Future<LLMConfig?> detectHomeOsProxy() async {
-    if (!kIsWeb || !Uri.base.path.startsWith('/app/divine')) return null;
-    final client = http.Client();
-    try {
-      final resp = await client
-          .get(Uri.base.resolve('/app/divine/api/v1/config'))
-          .timeout(const Duration(seconds: 2));
-      if (resp.statusCode != 200) return null;
-      final data = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (data is! Map || data['proxy_available'] != true) return null;
-      final model = (data['default_model'] as String?)?.trim();
-      return LLMConfig(
-        endpoint: Uri.base.resolve('/app/divine/api/v1').toString(),
-        model: (model != null && model.isNotEmpty) ? model : defaultDeepSeekModel,
-        apiKey: homeOsProxyApiKey,
-        temperature: 0.8,
-        maxTokens: defaultMaxTokens,
-        reasoningEffort: ReasoningEffort.auto,
-      );
-    } catch (_) {
-      return null;
-    } finally {
-      client.close();
-    }
   }
 
   static Future<void> save(LLMConfig cfg) async {

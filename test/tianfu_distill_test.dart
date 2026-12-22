@@ -34,7 +34,6 @@ import 'package:divine/llm/config.dart';
 import 'package:divine/main.dart';
 import 'package:divine/storage/app_settings.dart';
 import 'package:divine/storage/history.dart';
-import 'package:divine/storage/homeos_sync.dart';
 import 'package:divine/storage/prompt_store.dart';
 import 'package:divine/tianfu/atomic_tools.dart';
 import 'package:divine/tianfu/confidence.dart';
@@ -995,7 +994,7 @@ void main() {
       expect(find.text('2027流年命宫星曜及大限层级'), findsOneWidget);
     });
 
-    test('v2.2.0 观象台品牌命名、零「命主」提示词规范与 HomeOS 内置代理配置校验', () {
+    test('v2.2.1 观象台品牌命名、零「命主」提示词规范与独立 API Key 配置校验', () {
       expect(TianfuInferenceMode.harness.labelZh, '深度推演');
       expect(TianfuInferenceMode.distilled.labelZh, '快速问答');
       expect(TianfuEngine().nameZh.contains('天府'), isFalse);
@@ -1012,14 +1011,20 @@ void main() {
       expect(bundle.systemPrompt, contains('严禁使用「命主」二字'));
       expect(bundle.userPrompt, contains('严禁使用「命主」二字'));
 
-      final proxyCfg = LLMConnectionOptions(
-        endpoint: '/app/divine/api/v1',
+      final emptyCfg = LLMConnectionOptions(
+        endpoint: defaultDeepSeekEndpoint,
         model: defaultDeepSeekModel,
-        apiKey: homeOsProxyApiKey,
+        apiKey: '',
       );
-      expect(proxyCfg.isHomeOsProxy, isTrue);
-      expect(proxyCfg.isReady, isTrue);
-      expect(proxyCfg.maskedKey, contains('HomeOS'));
+      expect(emptyCfg.isReady, isFalse);
+
+      final directCfg = LLMConnectionOptions(
+        endpoint: defaultDeepSeekEndpoint,
+        model: defaultDeepSeekModel,
+        apiKey: 'sk-1234567890abcdef',
+      );
+      expect(directCfg.isReady, isTrue);
+      expect(directCfg.maskedKey, 'sk-1...cdef');
     });
 
     testWidgets('v2.2.0 观象台主工作台、两档模式与「随手一占」5 种精选工具验收',
@@ -1072,6 +1077,7 @@ void main() {
       expect(find.text('快速问答'), findsOneWidget);
       expect(find.textContaining('天府'), findsNothing);
       expect(find.textContaining('命主'), findsNothing);
+      expect(find.textContaining('HomeOS'), findsNothing);
 
       // 点击右上角展开命盘图标后，右侧悬浮抽屉呈现三页签
       await tester.tap(find.byTooltip('展开命盘'));
@@ -1589,35 +1595,17 @@ void main() {
       }
     });
 
-    test('v2.1.0: HomeOS 云同步跨端 JSON 兼容解析、URL 规范化与 Bearer+CSRF 代理透传', () {
-      expect(HomeOsSyncService.normalizeUrl('example.home:8091///'),
-          'https://example.home:8091');
-      expect(HomeOsSyncService.normalizeUrl('http://127.0.0.1:8091/'),
-          'http://127.0.0.1:8091');
-
-      final cfg = LLMConfig(
-        endpoint: 'https://example.home/api/divine/v1',
-        model: 'deepseek-flash',
-        apiKey: homeOsProxyApiKey,
-        extraHeaders: const {
-          'Authorization': 'Bearer tok_test_123',
-          'X-CSRF-Token': 'csrf_abc',
-        },
-      );
-      expect(cfg.isHomeOsProxy, isTrue);
-      expect(cfg.extraHeaders['X-CSRF-Token'], 'csrf_abc');
-
-      // 模拟 HomeOS 桌面端写入但缺少 drawnAt / positionHint 的会话记录仍可无损解析
+    test('v2.2.1: 离线独立版容错 JSON 解析（缺少 drawnAt / positionHint 仍可无损加载）', () {
       final parsed = ReadingRecord.fromJson({
-        'id': 'web_sess_1',
+        'id': 'local_sess_1',
         'ts': '2026-12-22T09:30:00',
         'engineId': 'tarot',
-        'engineName': '塔罗牌',
+        'engineName': '塔罗',
         'question': '本周工作顺利吗',
         'favorite': true,
         'result': {
           'engineId': 'tarot',
-          'engineName': '塔罗牌',
+          'engineName': '塔罗',
           'variantKey': 'overall',
           'variantName': '三牌阵',
           'items': [
@@ -1630,7 +1618,7 @@ void main() {
           {'role': 'assistant', 'content': '整体顺利推进。'},
         ],
       });
-      expect(parsed.id, 'web_sess_1');
+      expect(parsed.id, 'local_sess_1');
       expect(parsed.favorite, isTrue);
       expect(parsed.result.items.first.positionHint, '能量积极');
       expect(parsed.messages.length, 2);
