@@ -5,6 +5,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'homeos_sync.dart';
+
 const String _kFocusKey = 'divine_focus_v1';
 
 class DailyFocusBrief {
@@ -153,6 +155,7 @@ class FocusStore {
       _kFocusKey,
       jsonEncode(all.map((e) => e.toJson()).toList()),
     );
+    HomeOsSyncService.instance.pushFocus(tracker);
   }
 
   static Future<void> delete(String id) async {
@@ -163,5 +166,6 @@ class FocusStore {
       _kFocusKey,
       jsonEncode(all.map((e) => e.toJson()).toList()),
     );
+    HomeOsSyncService.instance.pushDeleteFocus(id);
   }
 }

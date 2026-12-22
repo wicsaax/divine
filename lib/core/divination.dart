@@ -35,12 +35,16 @@ class DivinationItem {
       };
 
   factory DivinationItem.fromJson(Map<String, dynamic> j) => DivinationItem(
-        position: j['position'] as String,
-        positionHint: j['positionHint'] as String,
-        name: j['name'] as String,
+        position: (j['position'] as String?) ?? '',
+        positionHint: (j['positionHint'] as String?) ??
+            (j['detail'] as String?) ??
+            '',
+        name: (j['name'] as String?) ?? '',
         subtitle: j['subtitle'] as String?,
         orientation: (j['orientation'] as String?) ?? '',
-        keywords: ((j['keywords'] as List?) ?? const []).cast<String>(),
+        keywords: ((j['keywords'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
         extra: ((j['extra'] as Map?) ?? const {}).cast<String, dynamic>(),
       );
 }
@@ -153,15 +157,18 @@ class DivinationResult {
   String toJsonString() => jsonEncode(toJson());
 
   factory DivinationResult.fromJson(Map<String, dynamic> j) => DivinationResult(
-        engineId: j['engineId'] as String,
-        engineName: j['engineName'] as String,
-        variantKey: j['variantKey'] as String,
-        variantName: j['variantName'] as String,
-        items: (j['items'] as List)
-            .map((e) => DivinationItem.fromJson(e as Map<String, dynamic>))
+        engineId: (j['engineId'] as String?) ?? 'tianfu',
+        engineName: (j['engineName'] as String?) ?? 'divine',
+        variantKey: (j['variantKey'] as String?) ?? 'overall',
+        variantName: (j['variantName'] as String?) ?? '',
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => DivinationItem.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
         extras: ((j['extras'] as Map?) ?? const {}).cast<String, dynamic>(),
-        drawnAt: DateTime.parse(j['drawnAt'] as String),
+        drawnAt: j['drawnAt'] != null
+            ? (DateTime.tryParse(j['drawnAt'].toString()) ?? DateTime.now())
+            : DateTime.now(),
       );
 }
 

@@ -34,6 +34,7 @@ import 'package:divine/llm/config.dart';
 import 'package:divine/main.dart';
 import 'package:divine/storage/app_settings.dart';
 import 'package:divine/storage/history.dart';
+import 'package:divine/storage/homeos_sync.dart';
 import 'package:divine/storage/prompt_store.dart';
 import 'package:divine/tianfu/atomic_tools.dart';
 import 'package:divine/tianfu/confidence.dart';
@@ -1569,6 +1570,53 @@ void main() {
             reason: 'Theme $mode threw FlutterError: ${errors.map((e) => e.exceptionAsString()).join(" | ")}');
         expect(find.text('知时、知势、知止'), findsOneWidget);
       }
+    });
+
+    test('v2.1.0: HomeOS 云同步跨端 JSON 兼容解析、URL 规范化与 Bearer+CSRF 代理透传', () {
+      expect(HomeOsSyncService.normalizeUrl('example.home:8091///'),
+          'https://example.home:8091');
+      expect(HomeOsSyncService.normalizeUrl('http://127.0.0.1:8091/'),
+          'http://127.0.0.1:8091');
+
+      final cfg = LLMConfig(
+        endpoint: 'https://example.home/api/divine/v1',
+        model: 'deepseek-flash',
+        apiKey: homeOsProxyApiKey,
+        extraHeaders: const {
+          'Authorization': 'Bearer tok_test_123',
+          'X-CSRF-Token': 'csrf_abc',
+        },
+      );
+      expect(cfg.isHomeOsProxy, isTrue);
+      expect(cfg.extraHeaders['X-CSRF-Token'], 'csrf_abc');
+
+      // 模拟 HomeOS 桌面端写入但缺少 drawnAt / positionHint 的会话记录仍可无损解析
+      final parsed = ReadingRecord.fromJson({
+        'id': 'web_sess_1',
+        'ts': '2026-12-22T09:30:00',
+        'engineId': 'tarot',
+        'engineName': '塔罗牌',
+        'question': '本周工作顺利吗',
+        'favorite': true,
+        'result': {
+          'engineId': 'tarot',
+          'engineName': '塔罗牌',
+          'variantKey': 'overall',
+          'variantName': '三牌阵',
+          'items': [
+            {'position': '现状', 'name': '太阳', 'detail': '能量积极'}
+          ],
+          'extras': {'profileId': 'p1'},
+        },
+        'messages': [
+          {'role': 'user', 'content': '本周工作顺利吗'},
+          {'role': 'assistant', 'content': '整体顺利推进。'},
+        ],
+      });
+      expect(parsed.id, 'web_sess_1');
+      expect(parsed.favorite, isTrue);
+      expect(parsed.result.items.first.positionHint, '能量积极');
+      expect(parsed.messages.length, 2);
     });
   });
 }

@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/divination.dart';
+import 'homeos_sync.dart';
 
 const String _kHistoryKey = 'divine_history_v1';
 const int _kHistoryLimit = 100;
@@ -39,11 +40,13 @@ class ChatMessage {
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
-        role: j['role'] as String,
-        content: j['content'] as String,
+        role: (j['role'] as String?) ?? 'assistant',
+        content: (j['content'] as String?) ?? '',
         reasoning: (j['reasoning'] as String?) ?? '',
         interrupted: (j['interrupted'] as bool?) ?? false,
-        tianfuTrace: (j['tianfuTrace'] as Map?)?.cast<String, dynamic>(),
+        tianfuTrace: j['tianfuTrace'] is Map
+            ? Map<String, dynamic>.from(j['tianfuTrace'] as Map)
+            : null,
       );
 }
 
@@ -101,16 +104,25 @@ class ReadingRecord {
       };
 
   factory ReadingRecord.fromJson(Map<String, dynamic> j) => ReadingRecord(
-        id: (j['id'] as String?) ?? (j['ts'] as String), // 老数据用 ts 当 id
-        ts: DateTime.parse(j['ts'] as String),
-        engineId: j['engineId'] as String,
-        engineName: j['engineName'] as String,
-        question: j['question'] as String,
-        result: DivinationResult.fromJson(j['result'] as Map<String, dynamic>),
-        messages: (j['messages'] as List)
-            .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
+        id: (j['id'] as String?) ??
+            (j['ts'] as String?) ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
+        ts: DateTime.tryParse((j['ts'] as String?) ?? '') ?? DateTime.now(),
+        engineId: (j['engineId'] as String?) ?? 'tianfu',
+        engineName: (j['engineName'] as String?) ?? 'divine',
+        question: (j['question'] as String?) ?? '',
+        result: DivinationResult.fromJson(
+          j['result'] is Map
+              ? Map<String, dynamic>.from(j['result'] as Map)
+              : const <String, dynamic>{},
+        ),
+        messages: ((j['messages'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m)))
             .toList(),
-        tags: ((j['tags'] as List?) ?? const []).cast<String>(),
+        tags: ((j['tags'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
         favorite: (j['favorite'] as bool?) ?? false,
       );
 }
@@ -145,6 +157,7 @@ class HistoryStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistoryKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
+    HomeOsSyncService.instance.pushSession(r);
   }
 
   static Future<void> deleteById(String id) async {
@@ -153,6 +166,7 @@ class HistoryStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHistoryKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
+    HomeOsSyncService.instance.pushDeleteSession(id);
   }
 
   static Future<void> clear() async {

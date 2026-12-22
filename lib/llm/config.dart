@@ -34,6 +34,7 @@ class LLMConfig extends LLMConnectionOptions {
     super.temperature = 0.8,
     super.maxTokens = defaultMaxTokens,
     super.reasoningEffort = ReasoningEffort.auto,
+    super.extraHeaders = const {},
   });
 
   LLMConfig copy() => LLMConfig(
@@ -43,6 +44,7 @@ class LLMConfig extends LLMConnectionOptions {
         temperature: temperature,
         maxTokens: maxTokens,
         reasoningEffort: reasoningEffort,
+        extraHeaders: Map<String, String>.from(extraHeaders),
       );
 }
 

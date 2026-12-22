@@ -5,6 +5,8 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'homeos_sync.dart';
+
 const String _kProfilesKey = 'birth_profiles_v1';
 
 class BirthProfile {
@@ -40,14 +42,15 @@ class BirthProfile {
       };
 
   factory BirthProfile.fromJson(Map<String, dynamic> j) => BirthProfile(
-        id: j['id'] as String,
-        name: j['name'] as String,
+        id: (j['id'] as String?) ?? ProfileStore.newId(),
+        name: (j['name'] as String?) ?? '未命名',
         gender: j['gender'] as String?,
         birthDate: j['birthDate'] as String?,
         birthTime: j['birthTime'] as String?,
         birthPlace: j['birthPlace'] as String?,
         notes: j['notes'] as String?,
-        createdAt: DateTime.parse(j['createdAt'] as String),
+        createdAt: DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
+            DateTime.now(),
       );
 
   BirthProfile copyWith({
@@ -114,6 +117,7 @@ class ProfileStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kProfilesKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
+    HomeOsSyncService.instance.pushProfile(p);
   }
 
   static Future<void> delete(String id) async {
@@ -122,6 +126,7 @@ class ProfileStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kProfilesKey,
         jsonEncode(all.map((e) => e.toJson()).toList()));
+    HomeOsSyncService.instance.pushDeleteProfile(id);
   }
 
   /// 生成简单 ID (时间戳, 够用).

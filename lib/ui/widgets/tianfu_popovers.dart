@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../storage/app_settings.dart';
+import '../../storage/homeos_sync.dart';
 import '../../storage/profile.dart';
 import '../../tianfu/models.dart';
 import '../theme/tianfu_theme.dart';
@@ -56,17 +57,21 @@ Future<void> showModelReasoningPopover(BuildContext context) {
                         label: 'Pro',
                         badge: 'NEW',
                         selected: isPro,
-                        onTap: () => settings.setTianfuMode(
-                          TianfuInferenceMode.harness,
-                        ),
+                        onTap: () {
+                          settings.setTianfuMode(TianfuInferenceMode.harness);
+                          HomeOsSyncService.instance
+                              .pushSettings({'tianfuMode': 'harness'});
+                        },
                       ),
                       _segItem(
                         pal,
                         label: 'Basic',
                         selected: !isPro,
-                        onTap: () => settings.setTianfuMode(
-                          TianfuInferenceMode.distilled,
-                        ),
+                        onTap: () {
+                          settings.setTianfuMode(TianfuInferenceMode.distilled);
+                          HomeOsSyncService.instance
+                              .pushSettings({'tianfuMode': 'distilled'});
+                        },
                       ),
                     ],
                   ),
@@ -98,19 +103,31 @@ Future<void> showModelReasoningPopover(BuildContext context) {
                         pal,
                         label: '轻度',
                         selected: depth == 'low',
-                        onTap: () => settings.setReasoningDepth('low'),
+                        onTap: () {
+                          settings.setReasoningDepth('low');
+                          HomeOsSyncService.instance
+                              .pushSettings({'reasoningDepth': 'low'});
+                        },
                       ),
                       _segItem(
                         pal,
                         label: '标准',
                         selected: depth == 'medium',
-                        onTap: () => settings.setReasoningDepth('medium'),
+                        onTap: () {
+                          settings.setReasoningDepth('medium');
+                          HomeOsSyncService.instance
+                              .pushSettings({'reasoningDepth': 'medium'});
+                        },
                       ),
                       _segItem(
                         pal,
                         label: '深度',
                         selected: depth == 'high',
-                        onTap: () => settings.setReasoningDepth('high'),
+                        onTap: () {
+                          settings.setReasoningDepth('high');
+                          HomeOsSyncService.instance
+                              .pushSettings({'reasoningDepth': 'high'});
+                        },
                       ),
                     ],
                   ),

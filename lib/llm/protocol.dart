@@ -75,6 +75,7 @@ class LLMConnectionOptions {
   double temperature;
   int maxTokens;
   ReasoningEffort reasoningEffort;
+  Map<String, String> extraHeaders;
 
   LLMConnectionOptions({
     this.endpoint = defaultDeepSeekEndpoint,
@@ -83,6 +84,7 @@ class LLMConnectionOptions {
     this.temperature = 0.8,
     this.maxTokens = defaultMaxTokens,
     this.reasoningEffort = ReasoningEffort.auto,
+    this.extraHeaders = const {},
   });
 
   bool get isHomeOsProxy => apiKey == homeOsProxyApiKey;
@@ -437,6 +439,7 @@ class LLMProtocol {
     final client = httpClient ?? http.Client();
     final headers = <String, String>{
       'Content-Type': 'application/json',
+      ...cfg.extraHeaders,
     };
     if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
       headers['Authorization'] = 'Bearer ${cfg.apiKey}';
@@ -494,6 +497,9 @@ class LLMProtocol {
     ));
 
     final req = http.Request('POST', url);
+    if (cfg.extraHeaders.isNotEmpty) {
+      req.headers.addAll(cfg.extraHeaders);
+    }
     if (!cfg.isHomeOsProxy && cfg.apiKey.isNotEmpty) {
       req.headers['Authorization'] = 'Bearer ${cfg.apiKey}';
     }
