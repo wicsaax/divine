@@ -31,7 +31,10 @@ import 'package:divine/core/yesno.dart';
 import 'package:divine/core/ziwei.dart';
 import 'package:divine/core/ziwei_rules.dart';
 import 'package:divine/llm/config.dart';
+import 'package:divine/main.dart';
+import 'package:divine/storage/app_settings.dart';
 import 'package:divine/storage/history.dart';
+import 'package:divine/storage/prompt_store.dart';
 import 'package:divine/tianfu/atomic_tools.dart';
 import 'package:divine/tianfu/confidence.dart';
 import 'package:divine/tianfu/distilled_prompt.dart';
@@ -1527,6 +1530,45 @@ void main() {
       expect(roundTrip.chartSteps.length, 4);
       expect(roundTrip.followUpSuggestions.length, 3);
       expect(roundTrip.chartSteps[1].liveState.baziHighlights.first.label, '冲');
+    });
+
+    testWidgets('v2.0.1: 390x844 窄屏长档案名暗黑/浅白双主题零溢出零报错', (tester) async {
+      final longProfilesJson = jsonEncode([
+        {
+          'id': 'p_long',
+          'name': '非常长的测试命主档案名称用于验证窄屏防溢出',
+          'gender': '男',
+          'birthDate': '1996-09-01',
+          'birthTime': '04:00',
+          'createdAt': '2026-12-22T00:00:00.000Z',
+        }
+      ]);
+      for (final mode in [AppThemeMode.dark, AppThemeMode.light]) {
+        SharedPreferences.setMockInitialValues({
+          'app_theme_mode': mode.index,
+          'birth_profiles_v1': longProfilesJson,
+          'app_active_profile_id': 'p_long',
+        });
+        await AppSettings.instance.load();
+        await PromptStore.instance.load();
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final errors = <FlutterErrorDetails>[];
+        final prev = FlutterError.onError;
+        FlutterError.onError = errors.add;
+        try {
+          await tester.pumpWidget(DivineApp(initialConfig: LLMConfig()));
+          await tester.pumpAndSettle();
+        } finally {
+          FlutterError.onError = prev;
+        }
+        expect(errors, isEmpty,
+            reason: 'Theme $mode threw FlutterError: ${errors.map((e) => e.exceptionAsString()).join(" | ")}');
+        expect(find.text('知时、知势、知止'), findsOneWidget);
+      }
     });
   });
 }

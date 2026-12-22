@@ -52,14 +52,28 @@ void _registerEngines() {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _registerEngines();
-  await AppSettings.instance.load();
-  await PromptStore.instance.load();
+  try {
+    await AppSettings.instance.load();
+  } catch (e, st) {
+    debugPrint('AppSettings.load failed: $e\n$st');
+  }
+  try {
+    await PromptStore.instance.load();
+  } catch (e, st) {
+    debugPrint('PromptStore.load failed: $e\n$st');
+  }
   S.setLocale(AppSettings.instance.locale);
   // 同步 settings.locale ↔ S.locale
   AppSettings.instance.addListener(() {
     S.setLocale(AppSettings.instance.locale);
   });
-  final config = await LLMConfigStore.load();
+  LLMConfig config;
+  try {
+    config = await LLMConfigStore.load();
+  } catch (e, st) {
+    debugPrint('LLMConfigStore.load failed: $e\n$st');
+    config = LLMConfig();
+  }
   runApp(DivineApp(initialConfig: config));
 }
 
