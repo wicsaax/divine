@@ -856,7 +856,7 @@ class _TianfuFocusViewState extends State<TianfuFocusView> {
                         pal,
                         title: '阅读与追问',
                         desc: '点开任意日期阅读简报，并一键转入对话深入追问。',
-                        badge: '一键转入多波次推演',
+                        badge: '深入追问',
                       ),
                     ];
                     if (wide) {

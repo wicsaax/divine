@@ -230,7 +230,7 @@ class _TianfuTracePanelState extends State<TianfuTracePanel> {
                         ),
                       )
                     : Text(
-                        '正在调用确定性工具核查…',
+                        '正在查盘分析…',
                         style: TextStyle(
                           fontSize: 12,
                           color: pal.thinkingSummary,
@@ -303,8 +303,7 @@ class _TianfuTracePanelState extends State<TianfuTracePanel> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '主题：${t.topic} · 置信度 ${(t.overallConfidence * 100).round()}%'
-          '${t.prunedRulesCount > 0 ? ' · 已剪枝 ${t.prunedRulesCount} 条弱规则' : ''}',
+          '主题：${t.topic} · 置信度 ${(t.overallConfidence * 100).round()}%',
           style: TextStyle(fontSize: 12.5, color: pal.thinkingBody),
         ),
         if (t.precomputedTools.isNotEmpty) ...[

@@ -879,7 +879,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
-      _streamingStatus = '正在启动隔离多波次推演…';
+      _streamingStatus = '正在推演…';
       _streamingTrace = null;
       _error = null;
       if (AppSettings.instance.autoFollowChart &&
@@ -1033,7 +1033,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _streaming = true;
       _streamingText = '';
       _streamingReasoning = '';
-      _streamingStatus = '正在执行极速规则剪枝合参…';
+      _streamingStatus = '正在分析命盘…';
       _streamingTrace = bundle.trace;
       _error = null;
     });
@@ -1996,7 +1996,7 @@ class _HomeScreenState extends State<HomeScreen> {
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
-            '内容由 AI 基于传统命理计算模型生成，仅供参考，请理性判断',
+            '推演结果仅供参考',
             style: TextStyle(fontSize: 10.5, color: pal.placeholder),
           ),
         ),

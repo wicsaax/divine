@@ -66,7 +66,7 @@ class TianfuHarnessOrchestrator {
         (customSystemPromptOverride == null ||
             customSystemPromptOverride.trim().isEmpty);
 
-    yield TianfuStreamEvent.status('正在初始化命盘与本地确定性工具…');
+    yield TianfuStreamEvent.status('正在排盘…');
 
     final charts = TianfuDistilledBuilder.extractCharts(result);
     final ex = result.extras;
@@ -311,19 +311,19 @@ class TianfuHarnessOrchestrator {
 
       final wavePlan = <(String scope, String title, int rounds)>[];
       if (isQiMenDecision) {
-        wavePlan.add(('qimen', '奇门遁甲专职查盘与应期扫描', maxWaveRounds));
+        wavePlan.add(('qimen', '奇门查盘与应期', maxWaveRounds));
         if (normDepth == 'high' && charts.bazi != null) {
-          wavePlan.add(('bazi', '八字流年背景核验', 2));
+          wavePlan.add(('bazi', '八字流年背景', 2));
         }
       } else {
         if (charts.bazi != null) {
-          wavePlan.add(('bazi', '子平八字流通与岁运专职推演', maxWaveRounds));
+          wavePlan.add(('bazi', '八字流通与岁运', maxWaveRounds));
         }
         if (charts.ziwei != null) {
-          wavePlan.add(('ziwei', '紫微钦天四化与叠宫专职推演', maxWaveRounds));
+          wavePlan.add(('ziwei', '紫微四化与叠宫', maxWaveRounds));
         }
         if (wavePlan.isEmpty) {
-          wavePlan.add(('qimen', '奇门遁甲实时起局推演', maxWaveRounds));
+          wavePlan.add(('qimen', '奇门起局', maxWaveRounds));
         }
       }
 
@@ -336,9 +336,7 @@ class TianfuHarnessOrchestrator {
         final scopedTools = registry.toolsForIsolatedSubAgent(scope);
         if (scopedTools.isEmpty) continue;
 
-        yield TianfuStreamEvent.status(
-          '第 ${w + 1}/${wavePlan.length} 波 · $waveTitle…',
-        );
+        yield TianfuStreamEvent.status('正在分析$waveTitle…');
 
         final stageIdx = stages.length;
         stages.add(TianfuThinkingStage(
@@ -519,7 +517,7 @@ class TianfuHarnessOrchestrator {
 
       if (!fallbackToSingle) {
         // Wave 3: 跨流派合参裁决与流式报告交付
-        yield TianfuStreamEvent.status('正在执行跨流派合参裁决并生成分析报告…');
+        yield TianfuStreamEvent.status('正在整理结论…');
 
         final mergeMessages = <Map<String, dynamic>>[
           {

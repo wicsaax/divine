@@ -556,7 +556,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               items: [
                 const DropdownMenuItem<String?>(
                   value: null,
-                  child: Text('默认：三式合参主工作台（推荐）'),
+                  child: Text('默认：观象台首页'),
                 ),
                 for (final e in engines)
                   if (!const {'tianfu', 'bazi', 'ziwei', 'qimen'}
