@@ -7,7 +7,7 @@ import '../../i18n/strings.dart';
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
-  static const _version = '0.9.6';
+  static const _version = '2.2.0';
   static const _repoUrl = 'https://github.com/wicsaax/divine';
 
   Future<void> _openUrl(BuildContext context, String url) async {
@@ -49,7 +49,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Center(
-            child: Text('divine',
+            child: Text('观象台',
                 style: theme.textTheme.headlineSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                 )),
@@ -78,8 +78,8 @@ class AboutScreen extends StatelessWidget {
                 ),
                 const ListTile(
                   leading: Icon(Icons.science_outlined),
-                  title: Text('Engines'),
-                  subtitle: Text('14 占卜引擎 · 真八字 / 紫微 / 占星 / 塔罗 / 周易 / 雷诺曼 / 梅花 / 数字命理 / 卢恩 / Ogham / 经典 / 是否 / AI'),
+                  title: Text('推演体系'),
+                  subtitle: Text('三式主工作台（八字 / 紫微钦天 / 时家奇门）+ 随手一占 5 引擎（是否 / 塔罗 / 六爻 / 梅花 / 解梦）'),
                 ),
                 const ListTile(
                   leading: Icon(Icons.workspace_premium_outlined),

@@ -91,7 +91,7 @@ class HomeOsSyncService extends ChangeNotifier {
   static final HomeOsSyncService instance = HomeOsSyncService._();
   HomeOsSyncService._();
 
-  static const _channel = MethodChannel('top.heshuyi.divine/homeos_handoff');
+  static const _channel = MethodChannel('com.divine.app/homeos_handoff');
   static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
@@ -285,13 +285,13 @@ class HomeOsSyncService extends ChangeNotifier {
             headers: const {
               'Content-Type': 'application/json',
               'X-HomeOS-Client': 'harmonyos',
-              'X-HomeOS-Device': 'divine-harmonyos',
+              'X-HomeOS-Device': 'guanxiangtai-mobile',
             },
             body: jsonEncode({
               'username': username.trim(),
               'password': password,
               'totp_code': totpCode.trim(),
-              'device_name': 'divine HarmonyOS',
+              'device_name': '观象台 移动端',
             }),
           )
           .timeout(const Duration(seconds: 12));

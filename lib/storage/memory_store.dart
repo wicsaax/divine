@@ -126,7 +126,7 @@ class MemoryStore {
       final tag = switch (ev.source) {
         'prediction' => '[前序推演节点]',
         'conversation' => '[对话记忆]',
-        _ => '[命主自述]',
+        _ => '[个人自述]',
       };
       final detail = ev.detail.isNotEmpty ? '：${ev.detail}' : '';
       buf.writeln('- ${ev.dateLabel} $tag ${ev.title}$detail');

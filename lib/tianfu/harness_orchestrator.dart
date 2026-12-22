@@ -881,12 +881,12 @@ class TianfuHarnessOrchestrator {
           '- 流年/未来趋势：再加调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`。\n'
           '${hasPartner ? '- 已挂载合盘对象：必须调用 `bazi_compatibility_compare` 核查双方干支合克与五行互补。\n' : ''}'
           '${hasMemory ? '- 请参照用户长期记忆中的前事信息交叉印证。\n' : ''}'
-          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），写清主干机制、过旺边界与一句把握度自评（禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
+          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），写清主干机制、过旺边界与一句把握度自评（严禁使用「命主」二字，全程用第二人称「你」；禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
     }
     if (scope == 'ziwei') {
       return '你是紫微斗数北派钦天专职分析 Sub-Agent（上下文隔离运行，仅可调用紫微工具）。\n'
           '严禁心算星曜与飞化。请先调用 `ziwei_qintian_overview`，若问题涉及具体年份，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 核查命宫、官禄、财帛、夫妻（必要时加查父母/田宅/疾厄）；若需要追踪执着点，加调 `ziwei_natal_flying_trigger`。\n'
-          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），交代三代双向叠宫、生年忌引动路径与一句把握度自评（禁用 emoji，禁用总报告标题）。';
+          '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），交代三代双向叠宫、生年忌引动路径与一句把握度自评（严禁使用「命主」二字，全程用第二人称「你」；禁用 emoji，禁用总报告标题）。';
     }
     return '你是时家奇门遁甲专职决策 Sub-Agent（上下文隔离运行，仅可调用奇门工具）。\n'
         '严禁心算九宫、天数与日期。请严格按两轮节奏完成确定性查盘：\n'
@@ -895,7 +895,7 @@ class TianfuHarnessOrchestrator {
         '凡问题涉及「几天/多久/几次/多少」必须同步并发调用 `qimen_estimate_quantity`；'
         '凡问题涉及「哪天/何时/什么时候/本周/这周/下周」必须同步并发调用 `qimen_scan_timing_window`。\n'
         '工具全部调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），'
-        '必须完整保留阴阳遁局数、四柱干支、用神宫与日干宫的星门神干及格局/旺衰、主客生克、定数参考天数以及具体命中日期、星期与日干支/触发原因，并附把握度自评（禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
+        '必须完整保留阴阳遁局数、四柱干支、用神宫与日干宫的星门神干及格局/旺衰、主客生克、定数参考天数以及具体命中日期、星期与日干支/触发原因，并附把握度自评（严禁使用「命主」二字，全程用第二人称「你」；禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
   }
 
   static String _buildWaveUserPrompt({
@@ -928,7 +928,7 @@ class TianfuHarnessOrchestrator {
     if (charts.bazi != null) {
       final p = (charts.bazi!['pillars'] as Map?)?.cast<String, dynamic>();
       buf.writeln(
-        '命主生辰：${charts.bazi!['birthdate'] ?? ''} ${charts.bazi!['birthtime'] ?? ''} · '
+        '生辰档案：${charts.bazi!['birthdate'] ?? ''} ${charts.bazi!['birthtime'] ?? ''} · '
         '${charts.bazi!['gender'] ?? ''} · '
         '${p != null ? '四柱 ${p['year']} ${p['month']} ${p['day']} ${p['hour']}' : ''}',
       );
@@ -945,7 +945,7 @@ class TianfuHarnessOrchestrator {
       );
     }
     if (memoryContext != null && memoryContext.trim().isNotEmpty) {
-      buf.writeln('已知命主背景：\n$memoryContext');
+      buf.writeln('已知个人背景：\n$memoryContext');
     }
     buf.writeln('用户问题：${question.trim()}');
     return buf.toString();
@@ -958,20 +958,21 @@ class TianfuHarnessOrchestrator {
   }) {
     final buf = StringBuffer();
     buf.writeln(
-      '你是 divine 跨流派合参裁决引擎，负责汇总各隔离专职 Sub-Agent 的查盘结论，进行一致/分歧矩阵验证后向命主交付最终报告。',
+      '你是观象台跨流派合参裁决引擎，负责汇总各隔离专职 Sub-Agent 的查盘结论，进行一致/分歧矩阵验证后向用户交付最终报告。',
     );
     buf.writeln('【合参原则】');
     buf.writeln('1. 严格采信前序 Sub-Agent 工具核查出的干支、宫位、星曜、日期与星期，绝不篡改或臆造。');
     buf.writeln('2. 一致/分歧裁决：多派指向一致时提高把握并合并表达；存在分歧或各有侧重时明确写清条件分支，禁止强行折中或“综合偏吉”废话。');
-    buf.writeln('3. 平实、冷静、克制、有洞见的现代中文，绝不使用 emoji，绝不使用江湖宿命铁口。');
+    buf.writeln('3. 称呼规范：严禁使用「命主」二字，请全程自然使用第二人称「你」（有昵称时可自然称呼，合盘对象称「对方」或其昵称）。');
+    buf.writeln('4. 平实、冷静、克制、有洞见的现代中文，绝不使用 emoji，绝不使用江湖宿命铁口。');
     if (hasPartner) {
-      buf.writeln('4. 本次为双人合盘：明确分析双方互动动力、互补点、摩擦触发条件与相处边界。');
+      buf.writeln('5. 本次为双人合盘：明确分析双方互动动力、互补点、摩擦触发条件与相处边界。');
     }
     if (hasPriorConversation) {
-      buf.writeln('5. 承接前序对话已确立的判断，聚焦本次新增问题，避免大段复读。');
+      buf.writeln('6. 承接前序对话已确立的判断，聚焦本次新增问题，避免大段复读。');
     }
     if (proactiveQuestions) {
-      buf.writeln('6. 若关键现实条件尚未明确（如单双休、婚恋状态、是否有具体计划等），在文末「行动方向」最后补 1~2 句精准反问供命主下次补充。');
+      buf.writeln('7. 若关键现实条件尚未明确（如单双休、婚恋状态、是否有具体计划等），在文末「行动方向」最后补 1~2 句精准反问供下次补充。');
     }
     buf.writeln();
     buf.writeln('【输出格式（严格遵守以便客户端结构化解析「分析报告」标签）】');
@@ -990,7 +991,7 @@ class TianfuHarnessOrchestrator {
     buf.writeln('行动方向');
     buf.writeln('（务实、分维度或按时间节奏推进的建议）');
     buf.writeln();
-    buf.writeln('在全文最末尾另起一行附上 2~3 个贴合命主下一步的简短追问，格式严格为：');
+    buf.writeln('在全文最末尾另起一行附上 2~3 个贴合下一步的简短追问，格式严格为：');
     buf.writeln('<!--FOLLOWUPS:追问1|追问2|追问3-->');
     return buf.toString();
   }
@@ -1101,9 +1102,10 @@ class TianfuHarnessOrchestrator {
   }) {
     final buf = StringBuffer();
     buf.writeln(
-      '你是 divine 自主工具调用命理推演 Agent，精通子平八字、北派钦天紫微斗数与时家奇门遁甲。',
+      '你是观象台自主工具调用命理推演 Agent，精通子平八字、北派钦天紫微斗数与时家奇门遁甲。',
     );
     buf.writeln('1. 严禁心算，一切干支刑冲、大运流年、紫微叠宫、奇门九宫必须通过工具获取。');
+    buf.writeln('2. 称呼规范：严禁使用「命主」二字，请全程自然使用第二人称「你」（合盘对象称「对方」或其昵称）。');
     if (hasBazi) {
       buf.writeln('- 看原局：调 `bazi_analyze_flow`、`bazi_list_natal_pairs`、`bazi_pair_effect`、`bazi_check_pattern_bingyao`。');
       buf.writeln('- 问流年：调 `bazi_query_dayun(year)`、`bazi_query_liunian(year)`${hasZiWei ? ' 及 `ziwei_query_year_overlay(year, palace_role)`' : ''}。');
@@ -1146,7 +1148,7 @@ class TianfuHarnessOrchestrator {
           ? '${pillars['year']} ${pillars['month']} ${pillars['day']} ${pillars['hour']}'
           : '';
       buf.writeln(
-        '命主档案：阳历 ${bazi['birthdate'] ?? ''} ${bazi['birthtime'] ?? ''} · ${bazi['gender'] ?? ''} · 四柱 $fourP',
+        '生辰档案：阳历 ${bazi['birthdate'] ?? ''} ${bazi['birthtime'] ?? ''} · ${bazi['gender'] ?? ''} · 四柱 $fourP',
       );
       if (boundaryWarning != null && boundaryWarning.isNotEmpty) {
         buf.writeln('时辰交界提醒：$boundaryWarning');

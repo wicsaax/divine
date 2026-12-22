@@ -568,7 +568,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _saveCurrentSession({bool? forceFavorite}) async {
-    if (AppSettings.instance.privacyMode) return;
     if (!AppSettings.instance.saveHistory) return;
     if (_activeResult == null || _messages.isEmpty) return;
 
@@ -582,7 +581,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final resultToSave = DivinationResult(
       engineId: _activeResult!.engineId,
-      engineName: 'divine',
+      engineName: '观象台',
       variantKey: _activeResult!.variantKey,
       variantName: _activeResult!.variantName,
       items: _activeResult!.items,
@@ -601,7 +600,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final rec = ReadingRecord(
       id: _sessionId,
       engineId: 'tianfu',
-      engineName: 'divine',
+      engineName: '观象台',
       question: firstQ,
       result: resultToSave,
       messages: List<ChatMessage>.from(_messages),
@@ -639,8 +638,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String content,
     TianfuHarnessTrace? trace,
   }) async {
-    if (AppSettings.instance.privacyMode ||
-        !AppSettings.instance.timelineAutoSave) {
+    if (!AppSettings.instance.timelineAutoSave) {
       return;
     }
     final pid = _activeProfile?.id ?? '__default__';
@@ -907,9 +905,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_sessionTitle.isEmpty) _sessionTitle = text;
     if (_view != _HomeView.chat) setState(() => _view = _HomeView.chat);
 
-    final memCtx = AppSettings.instance.privacyMode
-        ? ''
-        : await MemoryStore.buildPromptContext(_activeProfile?.id);
+    final memCtx = await MemoryStore.buildPromptContext(_activeProfile?.id);
     final customActive = PromptStore.instance.activeFor('tianfu');
     final mode = AppSettings.instance.tianfuMode;
 
@@ -974,7 +970,9 @@ class _HomeScreenState extends State<HomeScreen> {
         partner: _partner,
         memoryContext: memoryContext,
         proactiveQuestions: AppSettings.instance.proactiveQuestions,
-        qimenLocationCity: AppSettings.instance.qimenCity,
+        qimenLocationCity: (AppSettings.instance.qimenCity ?? '').trim().isNotEmpty
+            ? AppSettings.instance.qimenCity
+            : _activeProfile?.birthPlace,
       );
       _activeSub = stream.listen(
         (ev) {
@@ -1295,15 +1293,25 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
           child: Row(
             children: [
-              DivineNodeMark(size: 20, color: pal.foreground),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Image.asset(
+                  'assets/icon/app_icon.jpg',
+                  width: 22,
+                  height: 22,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) =>
+                      DivineNodeMark(size: 20, color: pal.foreground),
+                ),
+              ),
               const SizedBox(width: 9),
               Text(
-                'divine',
+                '观象台',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                   color: pal.foreground,
-                  letterSpacing: 0.2,
+                  letterSpacing: 0.4,
                 ),
               ),
               const Spacer(),
@@ -1331,13 +1339,13 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
           child: _buildHomeOsAccountCard(pal, isDrawer: isDrawer),
         ),
-        // 当前命主切换项
+        // 当前生辰档案切换项
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: _sidebarNavItem(
             pal,
             icon: Icons.person_outline_rounded,
-            label: _activeProfile?.name ?? '选择命主档案',
+            label: _activeProfile?.name ?? '选择生辰档案',
             selected: false,
             onTap: () {
               if (isDrawer) Navigator.of(context).pop();
@@ -1437,7 +1445,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _sidebarNavItem(
                 pal,
                 icon: Icons.apps_rounded,
-                label: '其他占卜',
+                label: '随手一占',
                 selected: false,
                 onTap: () {
                   if (isDrawer) Navigator.of(context).pop();
@@ -2200,62 +2208,31 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 顶部「每日分析」胶囊横幅
-              InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: () => setState(() => _view = _HomeView.focus),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: pal.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: pal.borderSubtle),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.wb_sunny_outlined,
-                        size: 14,
-                        color: pal.brandAmber,
-                      ),
-                      const SizedBox(width: 7),
-                      Text(
-                        '每日分析',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: pal.foreground,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          '添加关注事件，获取每日干支行动指引',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: pal.mutedForeground,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.chevron_right_rounded,
-                        size: 15,
-                        color: pal.mutedForeground,
-                      ),
-                    ],
+              const SizedBox(height: 62),
+              // 品牌 3D 浑仪徽标 + 标语
+              Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Image.asset(
+                    'assets/icon/app_icon.jpg',
+                    width: 54,
+                    height: 54,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) =>
+                        DivineNodeMark(size: 38, color: pal.foreground),
                   ),
                 ),
               ),
-              const SizedBox(height: 82),
-              // 品牌几何徽标 + 标语
-              DivineNodeMark(size: 38, color: pal.foreground),
               const SizedBox(height: 14),
               Text(
                 '知时、知势、知止',
@@ -2563,6 +2540,11 @@ class _HomeScreenState extends State<HomeScreen> {
               accent: pal.brandAmber,
               onTapStep: _jumpToStepIndex,
             ),
+          if (trace?.liveChartState != null || _liveChartState != null)
+            _buildInlineChartSummaryCard(
+              pal,
+              trace?.liveChartState ?? _liveChartState!,
+            ),
           _StructuredReplyText(text: msg.content),
           if (msg.interrupted)
             Padding(
@@ -2730,6 +2712,91 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildInlineChartSummaryCard(
+    TianfuPalette pal,
+    TianfuLiveChartState st,
+  ) {
+    final parts = <String>[];
+    if (st.liveQiMenChart != null) {
+      final dun = (st.liveQiMenChart!['dunLabel'] as String?) ?? '';
+      final qm = st.qimenUseGodName != null ? '用神:${st.qimenUseGodName}' : '';
+      if (dun.isNotEmpty) parts.add(dun);
+      if (qm.isNotEmpty) parts.add(qm);
+    } else {
+      final bazi = _activeResult != null
+          ? TianfuDistilledBuilder.extractCharts(_activeResult!).bazi
+          : null;
+      final p = (bazi?['pillars'] as Map?)?.cast<String, dynamic>();
+      if (p != null) {
+        final fourP = [p['year'], p['month'], p['day'], p['hour']]
+            .where((e) => e != null && e.toString().isNotEmpty)
+            .join(' · ');
+        if (fourP.isNotEmpty) parts.add(fourP);
+      }
+      if (st.activeYear != null) {
+        final dy = st.activeDaYunGz != null ? '/${st.activeDaYunGz}运' : '';
+        parts.add('${st.activeYear} ${st.activeLiuNianGz ?? ''}$dy'.trim());
+      }
+    }
+    final summary = parts.isNotEmpty
+        ? parts.join('  |  ')
+        : (st.badgeLabel.isNotEmpty ? st.badgeLabel : '点击查看完整命盘');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(11),
+        onTap: () => _openChartDrawer(
+          initialTab: _tabFromPref(st.preferredTab),
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: pal.surface,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: pal.borderSubtle),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.grid_view_rounded,
+                size: 14,
+                color: pal.brandAmber,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  summary,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: pal.foreground.withValues(alpha: 0.9),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '查看命盘',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: pal.brandAmber,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 15,
+                color: pal.brandAmber,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ------------------------------ 复合输入框 ------------------------------
 
   Widget _buildCompositeComposer(
@@ -2740,12 +2807,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String placeholder,
   }) {
     final settings = AppSettings.instance;
-    final isPro = settings.tianfuMode == TianfuInferenceMode.harness;
-    final depthLabel = switch (settings.reasoningDepth) {
-      'low' => '轻度',
-      'high' => '深度',
-      _ => '标准',
-    };
+    final isDeep = settings.tianfuMode == TianfuInferenceMode.harness;
     final showPartnerPill =
         _scenario == TianfuScenario.oneOnOne || _partner != null;
 
@@ -2793,9 +2855,9 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 6),
               Row(
                 children: [
-                  // 高级设置滑块按钮
+                  // 推演设置按钮
                   IconButton(
-                    tooltip: '高级设置',
+                    tooltip: '推演设置',
                     visualDensity: VisualDensity.compact,
                     iconSize: 18,
                     color: (_customQimenTime != null ||
@@ -2808,6 +2870,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       customQimenTime: _customQimenTime,
                       onCustomQimenTimeChanged: (dt) =>
                           setState(() => _customQimenTime = dt),
+                      profileBirthPlace: _activeProfile?.birthPlace,
                     ),
                   ),
                   // 双人合盘按钮 / 胶囊
@@ -2863,65 +2926,39 @@ class _HomeScreenState extends State<HomeScreen> {
                       onPressed: _openCompatibility,
                     ),
                   const Spacer(),
-                  // Pro NEW · 标准 ∨ 选择器
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => showModelReasoningPopover(context),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 5,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            isPro ? 'Pro' : 'Basic',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: pal.foreground,
-                            ),
-                          ),
-                          if (isPro) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 0.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: pal.brandAmber.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: pal.brandAmber.withValues(alpha: 0.65),
-                                  width: 0.7,
-                                ),
-                              ),
-                              child: Text(
-                                'NEW',
-                                style: TextStyle(
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: pal.brandAmber,
-                                ),
-                              ),
-                            ),
-                          ],
-                          Text(
-                            ' · $depthLabel',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: pal.mutedForeground,
-                            ),
-                          ),
-                          Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 16,
-                            color: pal.mutedForeground,
-                          ),
-                        ],
-                      ),
+                  // 极简两档切换：深度推演 / 快速问答
+                  Container(
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: BoxDecoration(
+                      color: pal.hover,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: pal.borderSubtle),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _modeChip(
+                          pal,
+                          label: '深度推演',
+                          selected: isDeep,
+                          onTap: () {
+                            settings.setTianfuMode(TianfuInferenceMode.harness);
+                            HomeOsSyncService.instance
+                                .pushSettings({'tianfuMode': 'harness'});
+                          },
+                        ),
+                        _modeChip(
+                          pal,
+                          label: '快速问答',
+                          selected: !isDeep,
+                          onTap: () {
+                            settings
+                                .setTianfuMode(TianfuInferenceMode.distilled);
+                            HomeOsSyncService.instance
+                                .pushSettings({'tianfuMode': 'distilled'});
+                          },
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2953,6 +2990,33 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _modeChip(
+    TianfuPalette pal, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(13),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? pal.primaryPillBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            color: selected ? pal.primaryPillFg : pal.mutedForeground,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -3069,7 +3133,7 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
       );
       return;
     }
-    final name = _nameCtl.text.trim().isEmpty ? '命主' : _nameCtl.text.trim();
+    final name = _nameCtl.text.trim().isEmpty ? '我的档案' : _nameCtl.text.trim();
     final time = _timeCtl.text.trim();
     final place = _placeCtl.text.trim();
     Navigator.of(context).pop(BirthProfile(
@@ -3096,7 +3160,7 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
             Row(
               children: [
                 Text(
-                  _creating ? '新建命主档案' : '切换命主档案',
+                  _creating ? '新建生辰档案' : '切换生辰档案',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,

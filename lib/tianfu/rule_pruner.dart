@@ -171,7 +171,7 @@ class PrunedFeaturePack {
       final gp = (qimenDigest['globalPatterns'] as List?)?.cast<String>() ?? const [];
       if (gp.isNotEmpty) buf.writeln('全局象意: ${gp.join("；")}');
       final selfP = qimenDigest['selfPalaceSummary'] as String?;
-      if (selfP != null && selfP.isNotEmpty) buf.writeln('命主/日干宫: $selfP');
+      if (selfP != null && selfP.isNotEmpty) buf.writeln('本人日干宫: $selfP');
       final ys = (qimenDigest['yongShenSummaries'] as List?)?.cast<String>() ?? const [];
       if (ys.isNotEmpty) {
         buf.writeln('主题用神宫: ${ys.join(" | ")}');
@@ -450,7 +450,7 @@ class RulePruner {
         arguments: {},
         resultSummary: '已提取月令主线、天干通根、盖头截脚与寒暖燥湿流通链',
         categoryBadge: '分析流通',
-        displayTitle: '命主八字原局流通关系',
+        displayTitle: '八字原局流通关系',
       ));
       executedTools.add(TianfuToolCallRecord(
         agentId: 'pruner',

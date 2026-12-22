@@ -995,10 +995,22 @@ void main() {
       expect(find.text('2027流年命宫星曜及大限层级'), findsOneWidget);
     });
 
-    test('v1.0.0 重构命名清理与 HomeOS 内置代理配置校验', () {
+    test('v2.2.0 观象台品牌命名、零「命主」提示词规范与 HomeOS 内置代理配置校验', () {
       expect(TianfuInferenceMode.harness.labelZh, '深度推演');
-      expect(TianfuInferenceMode.distilled.labelZh, '极速合参');
+      expect(TianfuInferenceMode.distilled.labelZh, '快速问答');
       expect(TianfuEngine().nameZh.contains('天府'), isFalse);
+
+      final res = TianfuEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1996-09-01',
+        'birthtime': '04:00',
+        'gender': '男',
+      });
+      final bundle = TianfuDistilledBuilder.build(
+        result: res,
+        question: '看看我的八字',
+      );
+      expect(bundle.systemPrompt, contains('严禁使用「命主」二字'));
+      expect(bundle.userPrompt, contains('严禁使用「命主」二字'));
 
       final proxyCfg = LLMConnectionOptions(
         endpoint: '/app/divine/api/v1',
@@ -1010,7 +1022,7 @@ void main() {
       expect(proxyCfg.maskedKey, contains('HomeOS'));
     });
 
-    testWidgets('v1.0.0 重构主工作台与「其他占卜」15 种非重叠工具聚合验收',
+    testWidgets('v2.2.0 观象台主工作台、两档模式与「随手一占」5 种精选工具验收',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       for (final e in <DivinationEngine>[
@@ -1037,7 +1049,7 @@ void main() {
         DivinationRegistry.register(e);
       }
 
-      // 宽屏模式（HomeOS 桌面端）直接呈现三栏对话+实时命盘工作台，且零撞名字样
+      // 宽屏模式（平板/桌面端）直接呈现三栏对话+实时命盘工作台，零「命主」/「天府」字样
       tester.view.physicalSize = const Size(1280, 860);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1048,16 +1060,18 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expect(find.text('divine'), findsWidgets);
+      expect(find.text('观象台'), findsWidgets);
       expect(find.text('知时、知势、知止'), findsOneWidget);
       expect(find.text('近期决策'), findsOneWidget);
       expect(find.text('命途推演'), findsOneWidget);
       expect(find.text('双人合盘'), findsOneWidget);
       expect(find.text('我的记忆'), findsOneWidget);
       expect(find.text('我的关注'), findsOneWidget);
-      expect(find.text('其他占卜'), findsWidgets);
-      expect(find.text('Pro'), findsOneWidget);
+      expect(find.text('随手一占'), findsWidgets);
+      expect(find.text('深度推演'), findsOneWidget);
+      expect(find.text('快速问答'), findsOneWidget);
       expect(find.textContaining('天府'), findsNothing);
+      expect(find.textContaining('命主'), findsNothing);
 
       // 点击右上角展开命盘图标后，右侧悬浮抽屉呈现三页签
       await tester.tap(find.byTooltip('展开命盘'));
@@ -1066,12 +1080,15 @@ void main() {
       expect(find.text('八字奇门'), findsOneWidget);
       expect(find.text('分析报告'), findsOneWidget);
 
-      // 进入「其他占卜」应收纳非重叠的 15 种工具（含是否占卜/塔罗），绝不重复八字/紫微/奇门
-      await tester.tap(find.text('其他占卜').first);
+      // 进入「随手一占」应精准展示精选 5 种轻占卜，绝不重复八字/紫微/奇门
+      await tester.tap(find.text('随手一占').first);
       await tester.pumpAndSettle();
 
-      expect(find.text('15 种'), findsOneWidget);
+      expect(find.text('5 种'), findsOneWidget);
       expect(find.text('是否占卜'), findsOneWidget);
+      expect(find.text('塔罗'), findsOneWidget);
+      expect(find.text('周易六爻'), findsOneWidget);
+      expect(find.text('梅花易数'), findsOneWidget);
       expect(find.text('解梦'), findsOneWidget);
       expect(find.text('八字'), findsNothing);
       expect(find.text('紫微斗数'), findsNothing);

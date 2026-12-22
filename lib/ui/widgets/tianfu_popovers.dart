@@ -1,187 +1,21 @@
-// 像素级复刻三枚控制台浮层：
-//   1. 模型档位 & 推理深度 & 隐私模式 (Pro NEW · 标准 ∨)
-//   2. 高级设置（含可钻取的「奇门设置」子面板：起局时间 / 占问地点）
-//   3. 双人合盘弹窗（已有档案 / 仅填出生年 + 关系类型胶囊）
+// 观象台精简控制台浮层：
+//   1. 高级设置（单层扁平弹窗：自动跟随命盘 / 写入我的记忆 / 主动反问澄清 / 自定义起局时间与城市）
+//   2. 双人合盘弹窗（已有档案 / 仅填出生年 + 关系类型胶囊）
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../storage/app_settings.dart';
-import '../../storage/homeos_sync.dart';
 import '../../storage/profile.dart';
 import '../../tianfu/models.dart';
 import '../theme/tianfu_theme.dart';
 
-/// 1. 模型档位 & 推理深度 & 隐私模式选择浮层.
-Future<void> showModelReasoningPopover(BuildContext context) {
-  final settings = AppSettings.instance;
-  return showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.35),
-    builder: (ctx) => AnimatedBuilder(
-      animation: settings,
-      builder: (ctx, _) {
-        final pal = TianfuPalette.of(ctx);
-        final isPro = settings.tianfuMode == TianfuInferenceMode.harness;
-        final depth = settings.reasoningDepth;
-
-        return Dialog(
-          backgroundColor: pal.surface,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: pal.border),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    '推演模式',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: pal.mutedForeground,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _segmentedTrack(
-                    pal,
-                    children: [
-                      _segItem(
-                        pal,
-                        label: 'Pro',
-                        badge: 'NEW',
-                        selected: isPro,
-                        onTap: () {
-                          settings.setTianfuMode(TianfuInferenceMode.harness);
-                          HomeOsSyncService.instance
-                              .pushSettings({'tianfuMode': 'harness'});
-                        },
-                      ),
-                      _segItem(
-                        pal,
-                        label: 'Basic',
-                        selected: !isPro,
-                        onTap: () {
-                          settings.setTianfuMode(TianfuInferenceMode.distilled);
-                          HomeOsSyncService.instance
-                              .pushSettings({'tianfuMode': 'distilled'});
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    isPro
-                        ? '多波次隔离 Sub-Agent 交叉验证与实时步进命盘。'
-                        : '单次规则剪枝极速合参，低延迟省 Token。',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: pal.mutedForeground,
-                      height: 1.45,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    '推理深度',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: pal.mutedForeground,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _segmentedTrack(
-                    pal,
-                    children: [
-                      _segItem(
-                        pal,
-                        label: '轻度',
-                        selected: depth == 'low',
-                        onTap: () {
-                          settings.setReasoningDepth('low');
-                          HomeOsSyncService.instance
-                              .pushSettings({'reasoningDepth': 'low'});
-                        },
-                      ),
-                      _segItem(
-                        pal,
-                        label: '标准',
-                        selected: depth == 'medium',
-                        onTap: () {
-                          settings.setReasoningDepth('medium');
-                          HomeOsSyncService.instance
-                              .pushSettings({'reasoningDepth': 'medium'});
-                        },
-                      ),
-                      _segItem(
-                        pal,
-                        label: '深度',
-                        selected: depth == 'high',
-                        onTap: () {
-                          settings.setReasoningDepth('high');
-                          HomeOsSyncService.instance
-                              .pushSettings({'reasoningDepth': 'high'});
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Divider(height: 1, color: pal.borderSubtle),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '隐私模式',
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                                color: pal.foreground,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '开启后本次对话不会写入历史与记忆，切换即清。',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: pal.mutedForeground,
-                                height: 1.4,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Switch(
-                        value: settings.privacyMode,
-                        onChanged: (v) => settings.setPrivacyMode(v),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    ),
-  );
-}
-
-/// 2. 高级设置浮层（含奇门自定义时间/地点二级子页）.
+/// 1. 高级设置浮层（扁平单层：无需二级钻取，城市留空自动沿用当前档案出生地）.
 Future<void> showAdvancedSettingsPopover({
   required BuildContext context,
   required DateTime? customQimenTime,
   required ValueChanged<DateTime?> onCustomQimenTimeChanged,
+  String? profileBirthPlace,
 }) {
   return showDialog<void>(
     context: context,
@@ -189,6 +23,7 @@ Future<void> showAdvancedSettingsPopover({
     builder: (ctx) => _AdvancedSettingsDialog(
       initialQimenTime: customQimenTime,
       onQimenTimeChanged: onCustomQimenTimeChanged,
+      profileBirthPlace: profileBirthPlace,
     ),
   );
 }
@@ -196,10 +31,12 @@ Future<void> showAdvancedSettingsPopover({
 class _AdvancedSettingsDialog extends StatefulWidget {
   final DateTime? initialQimenTime;
   final ValueChanged<DateTime?> onQimenTimeChanged;
+  final String? profileBirthPlace;
 
   const _AdvancedSettingsDialog({
     required this.initialQimenTime,
     required this.onQimenTimeChanged,
+    this.profileBirthPlace,
   });
 
   @override
@@ -208,7 +45,6 @@ class _AdvancedSettingsDialog extends StatefulWidget {
 }
 
 class _AdvancedSettingsDialogState extends State<_AdvancedSettingsDialog> {
-  bool _inQimenSub = false;
   late DateTime? _qimenTime = widget.initialQimenTime;
   late final TextEditingController _cityCtl =
       TextEditingController(text: AppSettings.instance.qimenCity ?? '');
@@ -247,6 +83,7 @@ class _AdvancedSettingsDialogState extends State<_AdvancedSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final settings = AppSettings.instance;
+    final defaultPlace = (widget.profileBirthPlace ?? '').trim();
     return AnimatedBuilder(
       animation: settings,
       builder: (ctx, _) {
@@ -259,240 +96,143 @@ class _AdvancedSettingsDialogState extends State<_AdvancedSettingsDialog> {
             side: BorderSide(color: pal.border),
           ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 330),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: _inQimenSub
-                  ? _buildQimenSub(pal, settings)
-                  : _buildMainList(pal, settings),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildMainList(TianfuPalette pal, AppSettings settings) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => setState(() => _inQimenSub = true),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              color: pal.hover,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: pal.borderSubtle),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.explore_outlined, size: 18, color: pal.foreground),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
                       Text(
-                        '奇门设置',
+                        '推演设置',
                         style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                           color: pal.foreground,
                         ),
                       ),
-                      if (_qimenTime != null ||
-                          (settings.qimenCity ?? '').isNotEmpty)
-                        Text(
-                          [
-                            if (_qimenTime != null)
-                              DateFormat('MM-dd HH:mm').format(_qimenTime!),
-                            if ((settings.qimenCity ?? '').isNotEmpty)
-                              settings.qimenCity!,
-                          ].join(' · '),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: pal.brandAmber,
+                      const Spacer(),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          Icons.close,
+                          size: 17,
+                          color: pal.mutedForeground,
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  _switchTile(
+                    pal,
+                    icon: Icons.visibility_outlined,
+                    title: '自动跟随命盘',
+                    subtitle: '推演过程中自动同步命盘步进与高亮',
+                    value: settings.autoFollowChart,
+                    onChanged: settings.setAutoFollowChart,
+                  ),
+                  _switchTile(
+                    pal,
+                    icon: Icons.bookmark_border_rounded,
+                    title: '写入我的记忆',
+                    subtitle: '自动沉淀本轮关键推演节点到时间轴',
+                    value: settings.timelineAutoSave,
+                    onChanged: settings.setTimelineAutoSave,
+                  ),
+                  _switchTile(
+                    pal,
+                    icon: Icons.help_outline_rounded,
+                    title: '主动反问澄清',
+                    subtitle: '关键现实条件未明时在文末精准反问',
+                    value: settings.proactiveQuestions,
+                    onChanged: settings.setProactiveQuestions,
+                  ),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: pal.borderSubtle),
+                  const SizedBox(height: 10),
+                  Text(
+                    '自定义起局时间',
+                    style: TextStyle(fontSize: 12, color: pal.mutedForeground),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: InkWell(
+                          onTap: _pickDateTime,
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: pal.hover,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: pal.border),
+                            ),
+                            child: Text(
+                              _qimenTime != null
+                                  ? DateFormat('yyyy-MM-dd HH:mm')
+                                      .format(_qimenTime!)
+                                  : '默认按提问实时时刻起局',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: _qimenTime != null
+                                    ? pal.foreground
+                                    : pal.mutedForeground,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_qimenTime != null)
+                        IconButton(
+                          tooltip: '恢复实时',
+                          onPressed: () {
+                            setState(() => _qimenTime = null);
+                            widget.onQimenTimeChanged(null);
+                          },
+                          icon: Icon(
+                            Icons.close,
+                            size: 16,
+                            color: pal.mutedForeground,
                           ),
                         ),
                     ],
                   ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: pal.mutedForeground,
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Divider(height: 1, color: pal.borderSubtle),
-        const SizedBox(height: 4),
-        _switchTile(
-          pal,
-          icon: Icons.visibility_outlined,
-          title: '自动跟随命盘',
-          subtitle: '推演过程中自动切换页签并高亮当前步骤',
-          value: settings.autoFollowChart,
-          onChanged: settings.setAutoFollowChart,
-        ),
-        _switchTile(
-          pal,
-          icon: Icons.schedule_outlined,
-          title: '写入人生时间轴',
-          subtitle: '自动把本轮关键推演节点沉淀到「我的记忆」',
-          value: settings.timelineAutoSave,
-          onChanged: settings.setTimelineAutoSave,
-        ),
-        _switchTile(
-          pal,
-          icon: Icons.help_outline_rounded,
-          title: '主动追问',
-          subtitle: '关键现实条件未明时在文末精准反问澄清',
-          value: settings.proactiveQuestions,
-          onChanged: settings.setProactiveQuestions,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildQimenSub(TianfuPalette pal, AppSettings settings) {
-    final isChina = settings.qimenRegion != 'overseas';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        InkWell(
-          onTap: () => setState(() => _inQimenSub = false),
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.chevron_left_rounded,
-                  size: 20,
-                  color: pal.foreground,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '奇门设置',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: pal.foreground,
+                  const SizedBox(height: 10),
+                  Text(
+                    '占问城市',
+                    style: TextStyle(fontSize: 12, color: pal.mutedForeground),
                   ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '起局时间',
-          style: TextStyle(fontSize: 12, color: pal.mutedForeground),
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: _pickDateTime,
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: pal.hover,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: pal.border),
-                  ),
-                  child: Text(
-                    _qimenTime != null
-                        ? DateFormat('yyyy-MM-dd HH:mm').format(_qimenTime!)
-                        : '选择起局时间（默认实时）',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: _qimenTime != null
-                          ? pal.foreground
-                          : pal.mutedForeground,
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _cityCtl,
+                    style: TextStyle(fontSize: 13, color: pal.foreground),
+                    decoration: InputDecoration(
+                      hintText: defaultPlace.isNotEmpty
+                          ? '留空默认使用档案出生地：$defaultPlace'
+                          : '可选，留空默认使用当前档案出生地',
+                      hintStyle: TextStyle(
+                        fontSize: 12,
+                        color: pal.placeholder,
+                      ),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => settings.setQimenLocation(
+                      region: 'china',
+                      city: v,
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-            if (_qimenTime != null)
-              IconButton(
-                tooltip: '恢复实时',
-                onPressed: () {
-                  setState(() => _qimenTime = null);
-                  widget.onQimenTimeChanged(null);
-                },
-                icon: Icon(Icons.close, size: 16, color: pal.mutedForeground),
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '可选，留空则按发起提问的实时时刻起局。',
-          style: TextStyle(fontSize: 11, color: pal.placeholder),
-        ),
-        const SizedBox(height: 14),
-        Divider(height: 1, color: pal.borderSubtle),
-        const SizedBox(height: 12),
-        Text(
-          '占问地点',
-          style: TextStyle(fontSize: 12, color: pal.mutedForeground),
-        ),
-        const SizedBox(height: 8),
-        _segmentedTrack(
-          pal,
-          children: [
-            _segItem(
-              pal,
-              label: '国内',
-              selected: isChina,
-              onTap: () => settings.setQimenLocation(
-                region: 'china',
-                city: _cityCtl.text,
-              ),
-            ),
-            _segItem(
-              pal,
-              label: '海外',
-              selected: !isChina,
-              onTap: () => settings.setQimenLocation(
-                region: 'overseas',
-                city: _cityCtl.text,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _cityCtl,
-          style: TextStyle(fontSize: 13, color: pal.foreground),
-          decoration: InputDecoration(
-            hintText: isChina ? '输入城市（如 北京 / 成都）' : '输入海外城市（如 Tokyo / London）',
-            hintStyle: TextStyle(fontSize: 12.5, color: pal.placeholder),
-            isDense: true,
           ),
-          onChanged: (v) => settings.setQimenLocation(
-            region: settings.qimenRegion,
-            city: v,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '可选，用于真太阳时经度修正参考。',
-          style: TextStyle(fontSize: 11, color: pal.placeholder),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -505,7 +245,7 @@ class _AdvancedSettingsDialogState extends State<_AdvancedSettingsDialog> {
     required ValueChanged<bool> onChanged,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
       child: Row(
         children: [
           Icon(icon, size: 17, color: pal.mutedForeground),
@@ -742,7 +482,7 @@ class _CompatibilityDialogState extends State<_CompatibilityDialog> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     child: Center(
                       child: Text(
-                        '暂无其他命主档案',
+                        '暂无其他生辰档案',
                         style: TextStyle(
                           fontSize: 13,
                           color: pal.mutedForeground,
@@ -1038,7 +778,6 @@ Widget _segmentedTrack(TianfuPalette pal, {required List<Widget> children}) {
 Widget _segItem(
   TianfuPalette pal, {
   required String label,
-  String? badge,
   required bool selected,
   required VoidCallback onTap,
 }) {
@@ -1053,40 +792,13 @@ Widget _segItem(
           borderRadius: BorderRadius.circular(8),
         ),
         alignment: Alignment.center,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? pal.foreground : pal.mutedForeground,
-              ),
-            ),
-            if (badge != null) ...[
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: pal.brandAmber.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(4),
-                  border: Border.all(
-                    color: pal.brandAmber.withValues(alpha: 0.6),
-                    width: 0.7,
-                  ),
-                ),
-                child: Text(
-                  badge,
-                  style: TextStyle(
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w700,
-                    color: pal.brandAmber,
-                  ),
-                ),
-              ),
-            ],
-          ],
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            color: selected ? pal.foreground : pal.mutedForeground,
+          ),
         ),
       ),
     ),

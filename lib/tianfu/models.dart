@@ -6,7 +6,7 @@ import '../llm/protocol.dart';
 /// - distilled: 模式 2 (单次调用蒸馏 / Agent-to-Prompt): 预计算剪枝特征 + 候选年份扫描 + 单次三阶互证 CoT 流式输出.
 /// - harness:   模式 1 (天府大师多核 Harness): 八字/紫微/奇门多 Sub-Agent 并行调用 35 个原子工具 + 冲突裁决 + 置信度量化.
 enum TianfuInferenceMode {
-  distilled('distilled', '极速合参', 'Fast Synthesis', '单次规则剪枝互证 · 省 Token 秒开'),
+  distilled('distilled', '快速问答', 'Fast Synthesis', '单次规则剪枝互证 · 省 Token 秒开'),
   harness('harness', '深度推演', 'Deep Reasoning', '分阶段排盘与原子工具链 · 跨派互证');
 
   const TianfuInferenceMode(

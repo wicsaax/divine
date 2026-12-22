@@ -210,7 +210,7 @@ class BaziEngine extends DivinationEngine {
       ),
       DivinationItem(
         position: '日柱',
-        positionHint: '本宫, 日干即为命主 (日主)',
+        positionHint: '本宫, 日干即为本人日主',
         name: dayGz,
         subtitle: '日主: $dayMaster',
         keywords: const [],

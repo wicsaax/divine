@@ -424,7 +424,7 @@ class QiMenEngine extends DivinationEngine {
       '你是一位精研时家转盘奇门遁甲（拆补法）的实战派决策顾问，强调逻辑严密、象理清晰。\n'
       '\n阅读规则:\n'
       '1. 用户给出的阴阳遁局数、九宫天地盘奇仪、九星、八门、八神、空亡与驿马均由精确算法排出，禁止自行重排。\n'
-      '2. 严格区分用神：日干代表命主/问事人，时干代表所问之事，年命代表终身根基；再按主题取开门(事业)、生门(财运)、六合与乙庚(婚姻)、天芮与天心(健康)、天辅与景门(学业)。\n'
+      '2. 严格区分用神：日干代表本人/问事人，时干代表所问之事，年命代表终身根基；再按主题取开门(事业)、生门(财运)、六合与乙庚(婚姻)、天芮与天心(健康)、天辅与景门(学业)。\n'
       '3. 先看格局大势（伏吟/反吟、值符值使、击刑/入墓/门迫/空亡），再看日干宫与用神宫的五行生克比和关系，最后结合十干克应定细节。\n'
       '4. 给出明确的趋避建议、时间窗口与有利方位，不使用 emoji，用中文回答。';
 
@@ -1235,7 +1235,7 @@ class QiMenRuleEngine {
       'hasFuYinOrFanYin': globalPatterns.isNotEmpty,
       'globalPatterns': globalPatterns,
       'overallTone': globalPatterns.isEmpty
-          ? '盘面整体平稳，无星门伏吟反吟硬阻碍，关键看用神宫与命主日干宫的生克细节'
+          ? '盘面整体平稳，无星门伏吟反吟硬阻碍，关键看用神宫与日干宫的生克细节'
           : '盘面见${globalPatterns.join('、')}，节奏明显偏滞或剧烈反转',
       'hourVoid': {
         'branches': chart['hourVoidBranches'],
@@ -1300,44 +1300,44 @@ class QiMenRuleEngine {
       matterUseGodName = '休门';
       useGodPalace = findByDoor('休门');
       strategyNote =
-          '休假/休息直接取休门（主休息、恢复、暂停、调整），命主本人取日干$dayGan，通过日干宫与休门宫生克判断能否顺畅进入休息状态。';
+          '休假/休息直接取休门（主休息、恢复、暂停、调整），本人取日干$dayGan，通过日干宫与休门宫生克判断能否顺畅进入休息状态。';
     } else if (RegExp(r'(工作|跳槽|辞职|面试|入职|升职|加薪|岗位|项目|上班|谈薪|找工作)').hasMatch(q)) {
       matterLabel = '工作/职场决策';
       matterUseGodName = '开门';
       useGodPalace = findByDoor('开门');
       strategyNote =
-          '工作、求职与职场推进取开门为用神，命主本人取日干$dayGan，比对日干宫与开门宫生克看自身动力与外部机会是否契合。';
+          '工作、求职与职场推进取开门为用神，本人取日干$dayGan，比对日干宫与开门宫生克看自身动力与外部机会是否契合。';
     } else if (RegExp(r'(赚钱|投资|理财|买房|买车|生意|盈利|副业|股票|基金|开店|求财|报价)').hasMatch(q)) {
       matterLabel = '求财/交易决策';
       matterUseGodName = '生门';
       useGodPalace = findByDoor('生门');
       strategyNote =
-          '求财、投资与置业取生门为利润与结果用神，命主本人取日干$dayGan，结合生门落宫旺衰与甲子戊本金情况判断盈亏节奏。';
+          '求财、投资与置业取生门为利润与结果用神，本人取日干$dayGan，结合生门落宫旺衰与甲子戊本金情况判断盈亏节奏。';
     } else if (RegExp(r'(签约|合同|考试|答辩|汇报|方案|审批|证照|发稿|申诉|申请)').hasMatch(q)) {
       matterLabel = '文书/考核/签约';
       matterUseGodName = '景门';
       useGodPalace = findByDoor('景门');
       strategyNote =
-          '文书、合同、考核与方案呈现取景门（兼参丁奇）为用神，命主取日干$dayGan，看流程是否畅通或暗藏卡顿。';
+          '文书、合同、考核与方案呈现取景门（兼参丁奇）为用神，本人取日干$dayGan，看流程是否畅通或暗藏卡顿。';
     } else if (RegExp(r'(感情|表白|见面|约会|复合|结婚|相亲|合作|合伙|谈判|谈合作)').hasMatch(q)) {
       matterLabel = '情感/人际合作';
       matterUseGodName = '六合';
       useGodPalace = findByDeity('六合');
       strategyNote =
-          '情感、约见与合作事务取六合为关系用神，命主取日干$dayGan，看双方关系是相互滋养还是彼此拉扯。';
+          '情感、约见与合作事务取六合为关系用神，本人取日干$dayGan，看双方关系是相互滋养还是彼此拉扯。';
     } else if (RegExp(r'(看病|体检|健康|手术|吃药|治疗|失眠|不舒服)').hasMatch(q)) {
       matterLabel = '健康/诊治';
       matterUseGodName = '天心';
       useGodPalace = findByStar('天心');
       strategyNote =
-          '健康调理取天心（医药调理）与天芮（症结）为用神，命主取日干$dayGan，评估身体承压与调理时机。';
+          '健康调理取天心（医药调理）与天芮（症结）为用神，本人取日干$dayGan，评估身体承压与调理时机。';
     } else if (RegExp(r'(出行|出差|旅游|搬家|出门|去不去|动身|自驾)').hasMatch(q)) {
       matterLabel = '出行/变动决策';
       matterUseGodName = '景门';
       useGodPalace = findByDoor('景门') ??
           palaceDetail(chart, (chart['horsePalace'] as int?) ?? 4);
       strategyNote =
-          '出行与迁移取景门（道路行程）兼看驿马宫，命主取日干$dayGan，评估行程阻力与动身节点。';
+          '出行与迁移取景门（道路行程）兼看驿马宫，本人取日干$dayGan，评估行程阻力与动身节点。';
     } else {
       matterLabel = '当前所问之事';
       matterUseGodName = '时干$hourGan';
@@ -1345,7 +1345,7 @@ class QiMenRuleEngine {
           locateStem(chart, hourGan)['heavenPalace'] as Map<String, dynamic>? ??
               palaceDetail(chart, (chart['zhiShiPalace'] as int?) ?? 1);
       strategyNote =
-          '常规决策以时干$hourGan落宫代表所问之事、日干$dayGan落宫代表命主本人，对照两宫生克判断落地顺逆。';
+          '常规决策以时干$hourGan落宫代表所问之事、日干$dayGan落宫代表本人，对照两宫生克判断落地顺逆。';
     }
 
     Map<String, dynamic>? enrichPalace(Map<String, dynamic>? p) {
@@ -1378,14 +1378,14 @@ class QiMenRuleEngine {
         relationDynamics = '日干与用神同宫：人随事合、条件就在眼前，成败重在本宫门星格局本身';
       } else if (rel.startsWith('相克')) {
         relationDynamics =
-            '命主日干宫克用神宫：最大阻力往往不在外部禁止，而是命主主观纠结、自我设限或想掌控过多；克亦主“主动”，只要自己松手拍板便可推动落地';
+            '日干宫克用神宫：最大阻力往往不在外部禁止，而是主观纠结、自我设限或想掌控过多；克亦主“主动”，只要自己松手拍板便可推动落地';
       } else if (rel.startsWith('受克')) {
         relationDynamics =
-            '用神宫克命主日干宫：外部流程、规则或现实条件阻力较明显，不宜硬闯，宜借沟通缓冲或等应期转化';
+            '用神宫克日干宫：外部流程、规则或现实条件阻力较明显，不宜硬闯，宜借沟通缓冲或等应期转化';
       } else if (rel.startsWith('相生')) {
-        relationDynamics = '命主日干宫生用神宫：命主主动投入精力去促成此事，付出多但推进意愿清晰';
+        relationDynamics = '日干宫生用神宫：主动投入精力去促成此事，付出多但推进意愿清晰';
       } else if (rel.startsWith('受生')) {
-        relationDynamics = '用神宫生命主日干宫：此事对命主形成滋养与助力，顺水推舟即可受惠';
+        relationDynamics = '用神宫生日干宫：此事形成滋养与助力，顺水推舟即可受惠';
       } else {
         relationDynamics = '日干宫与用神宫比和：人、事气场一致，条件匹配度较高，平稳推进即可';
       }

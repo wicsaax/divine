@@ -102,7 +102,7 @@ class DivineApp extends StatelessWidget {
           valueListenable: S.locale,
           builder: (ctx, locale, _) {
             return MaterialApp(
-              title: 'divine',
+              title: '观象台',
               debugShowCheckedModeBanner: false,
               themeMode: AppSettings.instance.materialThemeMode,
               theme: _buildTheme(Brightness.light),

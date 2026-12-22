@@ -89,7 +89,7 @@ class TianfuToolRegistry {
 
   static final Map<String, dynamic> _baziCompatibilitySchema = _fn(
     'bazi_compatibility_compare',
-    '【双人合盘】确定性对比命主与合盘对象（完整生辰或仅出生年）的天干五合/生克十神、年日支六冲/六合/相刑/六害及五行互补',
+    '【双人合盘】确定性对比本人与合盘对象（完整生辰或仅出生年）的天干五合/生克十神、年日支六冲/六合/相刑/六害及五行互补',
     properties: {
       'relation': {'type': 'string', 'description': '关系类型，如 恋人/配偶/亲子/朋友/商业/其他'},
     },
@@ -181,10 +181,10 @@ class TianfuToolRegistry {
       final complement = <String>[];
       for (final el in const ['木', '火', '土', '金', '水']) {
         if ((selfEls[el] ?? 0) <= 1 && (partnerEls[el] ?? 0) >= 2) {
-          complement.add('对方补足命主偏弱之$el');
+          complement.add('对方补足本人偏弱之$el');
         }
         if ((partnerEls[el] ?? 0) <= 1 && (selfEls[el] ?? 0) >= 2) {
-          complement.add('命主补足对方偏弱之$el');
+          complement.add('本人补足对方偏弱之$el');
         }
       }
 
@@ -196,7 +196,7 @@ class TianfuToolRegistry {
         'partnerPillars': '$pYear $pMonth $pDay ${pHour.isEmpty ? "—" : pHour}',
         'selfDayMaster': selfDm,
         'partnerDayMaster': pDm,
-        'tenGodView': '命主看对方日干为「$selfToPartner」，对方看命主日干为「$partnerToSelf」',
+        'tenGodView': '本人看对方日干为「$selfToPartner」，对方看本人日干为「$partnerToSelf」',
         'interactions': interactions,
         'elementBalance': {
           'self': selfEls,
@@ -214,7 +214,7 @@ class TianfuToolRegistry {
       final pGan = pYear.isNotEmpty ? pYear[0] : '';
       final pZhi = pYear.length >= 2 ? pYear[1] : '';
       final ganRel = (selfDm.isNotEmpty && pGan.isNotEmpty)
-          ? '对方年干$pGan为命主日干$selfDm之「${tenGodOf(selfDm, pGan)}」'
+          ? '对方年干$pGan为本人日干$selfDm之「${tenGodOf(selfDm, pGan)}」'
           : '';
       if (selfYearGz.length >= 2 && pZhi.isNotEmpty) {
         final r = pairRelation(selfYearGz[1], pZhi);
@@ -222,10 +222,10 @@ class TianfuToolRegistry {
       }
       if (selfDayGz.length >= 2 && pZhi.isNotEmpty) {
         final r = pairRelation(selfDayGz[1], pZhi);
-        if (r.isNotEmpty) interactions.add('命主日支×对方年支：$r');
+        if (r.isNotEmpty) interactions.add('本人日支×对方年支：$r');
       }
       if (selfDm.isNotEmpty && pGan.isNotEmpty && ganHePairs.contains('$selfDm$pGan')) {
-        interactions.add('命主日干与对方年干相合：$selfDm$pGan');
+        interactions.add('本人日干与对方年干相合：$selfDm$pGan');
       }
       return {
         'mode': 'birth_year_only',
@@ -412,7 +412,7 @@ class TianfuToolRegistry {
   ) {
     switch (toolName) {
       case 'bazi_analyze_flow':
-        return ('分析流通', '命主八字原局流通关系');
+        return ('分析流通', '八字原局流通关系');
       case 'bazi_list_natal_pairs':
         return ('排布命盘', '扫描原局全部干支刑冲合会关系');
       case 'bazi_pair_effect':
@@ -449,7 +449,7 @@ class TianfuToolRegistry {
         return ('查看全盘', '当前整体气场与伏吟反吟状态');
       case 'qimen_decision_palaces':
         final q = (args['question']?.toString() ?? '').trim();
-        return ('查询宫位', q.isNotEmpty ? '定位「$q」用神宫与命主日干宫对照' : '事项用神宫与命主日干宫对照');
+        return ('查询宫位', q.isNotEmpty ? '定位「$q」用神宫与日干宫对照' : '事项用神宫与日干宫对照');
       case 'qimen_palace_detail':
         final pnum = args['palace_num']?.toString() ?? '';
         return ('查询宫位', '洛书第 $pnum 宫星门神干与格局');
@@ -942,7 +942,7 @@ class TianfuToolRegistry {
   static final List<Map<String, dynamic>> _baziProgressiveSchemas = [
     _fn(
       'bazi_analyze_flow',
-      '【分析流通】分析命主八字原局月令主线、五行生克源流、干支透藏、单柱盖头截脚、湿燥土与寒暖燥湿底色',
+      '【分析流通】分析八字原局月令主线、五行生克源流、干支透藏、单柱盖头截脚、湿燥土与寒暖燥湿底色',
     ),
     _fn(
       'bazi_list_natal_pairs',
@@ -1181,7 +1181,7 @@ class TianfuToolRegistry {
     ),
     _fn(
       'qimen_decision_palaces',
-      '【查询宫位与对照】按所问事项自动定位事项用神宫（如休假取休门、工作取开门、求财取生门、感情取六合）与命主日干宫的全部星门神干克应，并计算两宫五行生克与主客牵制关系',
+      '【查询宫位与对照】按所问事项自动定位事项用神宫（如休假取休门、工作取开门、求财取生门、感情取六合）与本人日干宫的全部星门神干克应，并计算两宫五行生克与主客牵制关系',
       properties: {
         'question': {'type': 'string', 'description': '用户所问的具体决策问题'},
       },

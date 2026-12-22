@@ -35,7 +35,7 @@ const Map<String, Map<String, String>> _strings = {
 
 const Map<String, String> _zh = {
   // App + 顶级菜单
-  'app.title': 'divine',
+  'app.title': '观象台',
   'app.tagline': '今天想问点什么',
   'app.subtagline': '选一种方式, 抽完牌可以接着追问',
   'home.method_section': '占卜方式',

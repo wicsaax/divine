@@ -549,7 +549,7 @@ class ZiWeiEngine extends DivinationEngine {
       final allHereLabel = [...mainHere, ...luckyHere, ...badHere].join(' · ');
       items.add(DivinationItem(
         position: palaceName,
-        positionHint: i == 0 ? '本宫, 看整体性格与命主能量' : '',
+        positionHint: i == 0 ? '本宫, 看整体性格与核心能量' : '',
         name: '${_ganNames[palaceGan]}${_zhiNames[palaceZhi]}',
         subtitle: allHereLabel.isEmpty ? '(无星, 借对宫)' : allHereLabel,
         keywords: mainHere,

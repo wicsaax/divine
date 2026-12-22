@@ -438,7 +438,7 @@ class _TianfuMemoryViewState extends State<TianfuMemoryView> {
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
                           filled: false,
-                          hintText: '补充关于命主的经历，例如：去年换了工作',
+                          hintText: '补充你的人生经历或关键节点，例如：去年换了工作',
                           hintStyle: TextStyle(
                             fontSize: 13,
                             color: pal.placeholder,
@@ -737,7 +737,7 @@ class _TianfuFocusViewState extends State<TianfuFocusView> {
       final ec = Solar.fromDate(_selectedDay).getLunar().getEightChar();
       final dayGz = '${ec.getYear()} ${ec.getMonth()} ${ec.getDay()}';
       final profileDesc = widget.profile != null
-          ? '命主 ${widget.profile!.name} · ${widget.profile!.summary()}'
+          ? '生辰档案 ${widget.profile!.name} · ${widget.profile!.summary()}'
           : '未录入完整生辰';
       final resp = await LLMProtocol.completeChat(
         widget.config,
@@ -745,7 +745,7 @@ class _TianfuFocusViewState extends State<TianfuFocusView> {
           {
             'role': 'system',
             'content':
-                '你是 divine 每日分析助手。结合命主档案与当日干支，给出冷静、克制、务实的 2~3 条今日行动提示（禁用 emoji，绝不宿命铁口）。每行一条，最后一行写“留意：……”。',
+                '你是观象台每日分析助手。结合生辰档案与当日干支，全程自然使用第二人称「你」（严禁使用「命主」二字），给出冷静、克制、务实的 2~3 条今日行动提示（禁用 emoji，绝不宿命铁口）。每行一条，最后一行写“留意：……”。',
           },
           {
             'role': 'user',
