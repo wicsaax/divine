@@ -304,8 +304,9 @@ class TianfuHarnessOrchestrator {
 
     // ==================== 模式 A: 三波次隔离 Multi-Sub-Agent (Pro · Medium/High) ====================
     if (useIsolatedWaves) {
-      final isQiMenDecision = scenario == TianfuScenario.recentDecisions ||
-          pack.intent.isRealtimeQiMenDecision;
+      final isQiMenDecision = !benchmarkMode &&
+          (scenario == TianfuScenario.recentDecisions ||
+              pack.intent.isRealtimeQiMenDecision);
       final maxWaveRounds = normDepth == 'high' ? 4 : 3;
 
       final wavePlan = <(String scope, String title, int rounds)>[];
@@ -393,7 +394,7 @@ class TianfuHarnessOrchestrator {
               temperatureOverride: 0.30,
               reasoningEffortOverride: normDepth == 'high'
                   ? ReasoningEffort.high
-                  : ReasoningEffort.low,
+                  : config.reasoningEffort,
               tools: isWaveLast ? null : scopedTools,
               toolChoice: isWaveLast ? null : 'auto',
               httpClient: httpClient,
@@ -566,7 +567,7 @@ class TianfuHarnessOrchestrator {
           temperatureOverride: 0.35,
           reasoningEffortOverride: normDepth == 'high'
               ? ReasoningEffort.high
-              : ReasoningEffort.auto,
+              : config.reasoningEffort,
           httpClient: httpClient,
         )) {
           if (ev.chunk != null) {

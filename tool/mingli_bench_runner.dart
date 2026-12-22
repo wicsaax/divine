@@ -19,9 +19,10 @@ import 'package:divine/core/tianfu_engine.dart';
 import 'package:divine/llm/protocol.dart';
 import 'package:divine/tianfu/distilled_prompt.dart';
 import 'package:divine/tianfu/harness_orchestrator.dart';
+import 'package:divine/tianfu/models.dart';
 
 class _BenchArgs {
-  String mode = 'all'; // vanilla | distilled | harness | all
+  String mode = 'all'; // vanilla | distilled | harness | waves | all
   int? year;
   int? limit;
   int concurrency = 4;
@@ -30,7 +31,7 @@ class _BenchArgs {
   String dataPath = 'benchmark/mingli_bench/data.json';
   String fortunePath = 'benchmark/mingli_bench/fortune_api_results.json';
   String outDir = 'benchmark/results';
-  String effort = 'low'; // off | low | high | auto
+  String effort = 'auto'; // off | low | high | auto
 }
 
 _BenchArgs _parseArgs(List<String> args) {
@@ -268,6 +269,33 @@ Future<Map<String, dynamic>> _evalOneSingle({
         toolCalls = res.trace.totalToolCalls;
         confidence = res.trace.overallConfidence;
         responseText = res.content;
+      } else if (mode == 'waves') {
+        final buf = StringBuffer();
+        TianfuHarnessTrace? lastTrace;
+        final waveQ =
+            '这是一道传统命理单选题（评测基线年份：$benchYear年）。\n'
+            '$fullQuestionText\n\n'
+            '请结合工具核查的八字与紫微北派钦天四化/三代叠宫证据逐项排除，并在全文最末尾另起一行严格输出：答案：X（X 为 A/B/C/D 之一）。';
+        await for (final ev in TianfuHarnessOrchestrator.runStream(
+          config: cfg,
+          result: triResult,
+          question: waveQ,
+          benchmarkMode: true,
+          referenceDateTime: DateTime(benchYear, 6, 15, 12, 0),
+          reasoningDepth: 'medium',
+          scenario: TianfuScenario.lifeTracking,
+          proactiveQuestions: false,
+        )) {
+          if (ev.kind == TianfuEventKind.chunk &&
+              ev.chunk!.type == LLMChunkType.content) {
+            buf.write(ev.chunk!.text);
+          } else if (ev.kind == TianfuEventKind.trace && ev.trace != null) {
+            lastTrace = ev.trace;
+          }
+        }
+        toolCalls = lastTrace?.totalToolCalls ?? 0;
+        confidence = lastTrace?.overallConfidence;
+        responseText = buf.toString();
       }
     }
     predicted = extractChoiceAnswer(responseText);

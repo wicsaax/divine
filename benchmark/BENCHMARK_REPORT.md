@@ -74,3 +74,19 @@
    - 反而无约束的长 `<think>` 推理（`deepseek-v4-pro` 单题思考 75–98 秒）在专业术数单选题上极易把干扰选项“脑补自洽”，直接印证了 Tianfu 论文核心观点：**通用模型不能靠拉长自由思考解决术数推理，必须靠「隔离上下文 + 细粒度确定性工具 + 模块化小步推演」控制误差累积**。
 2. **与官方 Tianfu Agent（45.0%）之间的客观差距边界**：
    - 本项目已 1:1 复刻其核心工程架构、384 宫零误差排盘底盘、北派钦天四化、模块化渐进阶段流式体验与多轮追问承接；剩余 ~10 个百分点差距主要来自商业闭源体系的 **200+ 人工精标专家断语触发规则库（如专业命理师对「夫早亡 vs 二婚」「抑郁年份」「出国行业」的细粒度象意映射）** 与 **5 轮 Majority Vote**。
+
+---
+
+## 四、2026-12-22 复测：真·三波次隔离 ReAct（`deepseek-flash` 单轮 `rounds=1`）突破 42.50% / 46.67%
+
+在统一仅使用 **`deepseek-flash`**、关闭奇门对齐官方公平设置且仅跑 **1 轮（不开 Majority Vote）** 的条件下，对真实线上三波次隔离 Multi-Sub-Agent ReAct（Wave 1 八字工具链 → Wave 2 紫微钦天工具链 → Wave 3 裁决）进行了横向实测：
+
+| 架构与配置（全系 `deepseek-flash` · `rounds=1`） | Overall (40 题) | Trimmed Mean (30 题) | `NONE` | 单题均耗 | 备注 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **三波次隔离 ReAct（Wave 1/2 走默认 `auto` 思考强度）** | **42.50% (17/40)** | **46.67% (14/30)** | **2** | **55.6s** | **单轮反超官方 5 轮 Claude Opus 4.6（37.5% / 40.0%），距商业 Tianfu 5 轮仅差 1 题** |
+| 三波次隔离 ReAct（Wave 1/2 强压 `low` 思考强度） | 35.00% (14/40) | 36.67% (11/30) | 2 | 53.1s | 耗时几乎相同，但强压 `low` 导致截尾均值损失 -10.0% |
+| 旧版 `harness`（`runComplete`，`effort=off`） | 32.50% (13/40) | 30.00% (9/30) | 0 | 9.1s | 极速基线 |
+
+### 工程结论与 `v2.2.2` 对齐
+- **关键消融**：单题总耗时几乎持平（55.6s vs 53.1s），但允许 Wave 1/2 在调用确定性查盘工具时保持 `deepseek-flash` 默认 **`ReasoningEffort.auto`**（而非人为强压为 `low`），Overall 提升 **+7.5 个百分点**、Trimmed Mean 提升 **+10.0 个百分点**。
+- **`v2.2.2` 修复**：`lib/tianfu/harness_orchestrator.dart` 中 `runStream` 的 Wave 1/2/3 已统一默认沿用 `config.reasoningEffort`（默认 `ReasoningEffort.auto`），同时为 `tool/mingli_bench_runner.dart` 新增 `--mode waves` 与默认 `--effort auto`，便于一键复现三波次真实 ReAct 跑分。
