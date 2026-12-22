@@ -10,6 +10,7 @@ import 'package:lunar/lunar.dart';
 
 import '../core/bazi_rules.dart';
 import '../core/qimen.dart';
+import '../core/ziwei.dart';
 import '../core/ziwei_rules.dart';
 import 'models.dart';
 
@@ -43,8 +44,11 @@ class TianfuToolRegistry {
   /// 严格精简在 14~16 个高语义工具内，避免工具列表冗余导致模型选错。
   List<Map<String, dynamic>> toolsForAutonomousAgent() => [
         if (baziExtras != null) ..._baziProgressiveSchemas,
+        if (baziExtras != null) ..._baziExtendedSchemas,
         if (baziExtras != null && partner != null) _baziCompatibilitySchema,
         if (ziweiExtras != null) ..._ziweiProgressiveSchemas,
+        if (ziweiExtras != null) ..._ziweiExtendedSchemas,
+        if (ziweiExtras != null && partner != null) _ziweiCompatibilitySchema,
         ..._qimenAutonomousSchemas,
       ];
 
@@ -54,10 +58,17 @@ class TianfuToolRegistry {
         'bazi' => baziExtras != null
             ? [
                 ..._baziProgressiveSchemas,
+                ..._baziExtendedSchemas,
                 if (partner != null) _baziCompatibilitySchema,
               ]
             : const [],
-        'ziwei' => ziweiExtras != null ? _ziweiProgressiveSchemas : const [],
+        'ziwei' => ziweiExtras != null
+            ? [
+                ..._ziweiProgressiveSchemas,
+                ..._ziweiExtendedSchemas,
+                if (partner != null) _ziweiCompatibilitySchema,
+              ]
+            : const [],
         'qimen' => _qimenAutonomousSchemas,
         _ => const [],
       };
@@ -433,6 +444,15 @@ class TianfuToolRegistry {
         final y = args['year']?.toString() ?? '';
         final aspect = args['aspect']?.toString() ?? '干支十神与刑冲激荡';
         return ('查询流年', '$y流年$aspect');
+      case 'bazi_query_liumonth':
+        final y = args['year']?.toString() ?? '';
+        final mo = args['month']?.toString() ?? '';
+        return ('查询流月', '$y年${mo.isNotEmpty ? "$mo月" : "全年"}流月重点与冲合');
+      case 'bazi_query_liuday':
+        final d = args['date']?.toString() ?? '近期';
+        return ('查询流日', '$d流日干支与原局互动');
+      case 'qimen_birth_chart':
+        return ('终身奇门', '按生辰排布终身奇门四干落宫');
       case 'ziwei_qintian_overview':
         return ('查询星曜', '本命十二宫钦天四化(生年/离心/向心)结构');
       case 'ziwei_query_year_overlay':
@@ -440,9 +460,24 @@ class TianfuToolRegistry {
         final rawRole = (args['palace_role']?.toString() ?? '命宫').trim();
         final role = rawRole.endsWith('宫') ? rawRole : '$rawRole宫';
         return ('查询星曜', '$y流年$role星曜及大限层级');
+      case 'ziwei_query_month_overlay':
+        final y = args['year']?.toString() ?? '';
+        final mo = args['month']?.toString() ?? '';
+        final role = (args['palace_role']?.toString() ?? '命宫').trim();
+        return ('查询流月', '$y年$mo月 紫微流月$role四代叠宫');
       case 'ziwei_natal_flying_trigger':
         final from = args['from_palace']?.toString() ?? '命宫';
         return ('查询星曜', '$from宫干飞化与生年忌交汇');
+      case 'ziwei_quality_change':
+        final role = (args['palace_role']?.toString() ?? '全盘').trim();
+        return ('自化质变', '查核$role生年遇自化质变规则');
+      case 'ziwei_same_group_effect':
+        return ('同组象意', '查核全盘禄忌/权科同组与对宫成线');
+      case 'ziwei_get_star_imagery':
+        final role = (args['palace_role']?.toString() ?? '命宫').trim();
+        return ('星曜象意', '核对$role星曜庙旺与传统象意');
+      case 'ziwei_synastry_compare':
+        return ('紫微合盘', '追踪双方宫干互飞四化与交汇宫位');
       case 'qimen_cast_live_chart':
         return ('排布命盘', '获取实时奇门盘');
       case 'qimen_inspect_full_chart':
@@ -525,6 +560,14 @@ class TianfuToolRegistry {
       case 'bazi_query_liunian':
         final year = _parseInt(args['year']) ?? DateTime.now().year;
         return BaziRuleEngine.queryLiuNianDetail(ex, year);
+      case 'bazi_query_liumonth':
+        final year = _parseInt(args['year']) ?? DateTime.now().year;
+        final month = _parseInt(args['month']);
+        return _executeBaziLiuMonth(ex, year, month);
+      case 'bazi_query_liuday':
+        final dStr = args['date']?.toString();
+        final days = _parseInt(args['days']) ?? 1;
+        return _executeBaziLiuDay(ex, dStr, days);
       case 'bazi_chart_overview':
         return {
           'pillars': pillars,
@@ -668,6 +711,21 @@ class TianfuToolRegistry {
       case 'ziwei_natal_flying_trigger':
         final from = (args['from_palace']?.toString() ?? '命宫').trim();
         return ZiWeiRuleEngine.computeFlyingSiHua(ex, from);
+      case 'ziwei_query_month_overlay':
+        final year = _parseInt(args['year']) ?? DateTime.now().year;
+        final month = _parseInt(args['month']) ?? DateTime.now().month;
+        final role = (args['palace_role']?.toString() ?? '命宫').trim();
+        return _executeZiWeiMonthOverlay(ex, year, month, role);
+      case 'ziwei_quality_change':
+        final role = args['palace_role']?.toString();
+        return _executeZiWeiQualityChange(ex, role);
+      case 'ziwei_same_group_effect':
+        return _executeZiWeiSameGroup(ex);
+      case 'ziwei_get_star_imagery':
+        final role = (args['palace_role']?.toString() ?? '命宫').trim();
+        return _executeZiWeiStarImagery(ex, role);
+      case 'ziwei_synastry_compare':
+        return _executeZiWeiSynastry(ex, _parseInt(args['year']));
       case 'ziwei_chart_overview':
         return {
           'mingPalace': ex['mingPalace'],
@@ -752,6 +810,9 @@ class TianfuToolRegistry {
   // ======================= 奇门 11 个原子工具 =======================
 
   Map<String, dynamic> _executeQiMen(String name, Map<String, dynamic> args) {
+    if (name == 'qimen_birth_chart') {
+      return _executeBirthQiMen();
+    }
     if (name == 'qimen_cast_live_chart') {
       final dtStr = args['datetime_iso']?.toString();
       final dt = (dtStr != null && dtStr.trim().isNotEmpty
@@ -1220,5 +1281,585 @@ class TianfuToolRegistry {
       },
       required: ['question'],
     ),
+    _fn(
+      'qimen_birth_chart',
+      '【终身奇门】按出生生辰排布终身奇门命盘（年/月/日/时干落宫与事业/财源/人际底色）',
+    ),
   ];
+
+  // ======================= v2.3.0 扩展精算工具 (流月/流日/终身奇门/紫微合盘/自化质变/同组/星曜象意) =======================
+
+  static final List<Map<String, dynamic>> _baziExtendedSchemas = [
+    _fn(
+      'bazi_query_liumonth',
+      '【查询流月】查询指定年份12个月或特定月份的流月干支、十神及与原局冲合重点月份',
+      properties: {
+        'year': {'type': 'integer', 'description': '公历年份，如 2027'},
+        'month': {'type': 'integer', 'description': '可选公历月份 1..12，留空扫描全年12个月'},
+      },
+      required: ['year'],
+    ),
+    _fn(
+      'bazi_query_liuday',
+      '【查询流日】查询指定日期及未来数日的流日干支、十神与原局日柱冲合互动',
+      properties: {
+        'date': {'type': 'string', 'description': 'YYYY-MM-DD，留空默认今天'},
+        'days': {'type': 'integer', 'description': '连续天数 1..14'},
+      },
+    ),
+  ];
+
+  static final List<Map<String, dynamic>> _ziweiExtendedSchemas = [
+    _fn(
+      'ziwei_query_month_overlay',
+      '【查询流月】按斗君法查询指定年月紫微流月四代叠宫（流月×流年×大限×本命）与流月飞化',
+      properties: {
+        'year': {'type': 'integer', 'description': '公历年份'},
+        'month': {'type': 'integer', 'description': '月份 1..12'},
+        'palace_role': {'type': 'string', 'description': '宫位名，如 命宫/官禄/财帛/夫妻'},
+      },
+      required: ['year', 'month'],
+    ),
+    _fn(
+      'ziwei_quality_change',
+      '【自化质变】查核北派钦天16条自化质变规则（生年四化遇离心/向心自化）',
+      properties: {
+        'palace_role': {'type': 'string', 'description': '可选宫位名，留空查全盘十二宫'},
+      },
+    ),
+    _fn(
+      'ziwei_same_group_effect',
+      '【同组象意】查核全盘 1-4 同组（禄忌）与 2-3 同组（权科）同宫及对宫成线象意',
+    ),
+    _fn(
+      'ziwei_get_star_imagery',
+      '【星曜象意】核对指定宫位星曜精确庙旺落陷与传统宫位象意（含空宫借对宫）',
+      properties: {
+        'palace_role': {'type': 'string', 'description': '宫位名，如 命宫/官禄/财帛/夫妻'},
+      },
+      required: ['palace_role'],
+    ),
+  ];
+
+  static final Map<String, dynamic> _ziweiCompatibilitySchema = _fn(
+    'ziwei_synastry_compare',
+    '【紫微双人合盘】追踪双方宫干互飞四化、是否撞生年忌及可选流年夫妻宫同步叠宫',
+    properties: {
+      'year': {'type': 'integer', 'description': '可选核查流年年份'},
+    },
+  );
+
+  static const _chongSet = {'子午', '午子', '丑未', '未丑', '寅申', '申寅', '卯酉', '酉卯', '辰戌', '戌辰', '巳亥', '亥巳'};
+  static const _heSet = {'子丑', '丑子', '寅亥', '亥寅', '卯戌', '戌卯', '辰酉', '酉辰', '巳申', '申巳', '午未', '未午'};
+  static const _haiSet = {'子未', '未子', '丑午', '午丑', '寅巳', '巳寅', '卯辰', '辰卯', '申亥', '亥申', '酉戌', '戌酉'};
+  static const _xingSet = {'寅巳', '巳寅', '巳申', '申巳', '寅申', '申寅', '丑戌', '戌丑', '戌未', '未戌', '丑未', '未丑', '子卯', '卯子'};
+  static const _ganHeSet = {'甲己', '己甲', '乙庚', '庚乙', '丙辛', '辛丙', '丁壬', '壬丁', '戊癸', '癸戊'};
+
+  static List<String> _gzInteractions(String targetGz, List<(String, String)> refs) {
+    if (targetGz.length < 2) return const [];
+    final tg = targetGz[0];
+    final tz = targetGz[1];
+    final out = <String>[];
+    for (final (lbl, gz) in refs) {
+      if (gz.length < 2 || gz == '—') continue;
+      final rg = gz[0];
+      final rz = gz[1];
+      if (_chongSet.contains('$tz$rz')) out.add('冲$lbl($tz$rz冲)');
+      if (_ganHeSet.contains('$tg$rg')) out.add('合$lbl干($tg$rg合)');
+      if (_heSet.contains('$tz$rz')) out.add('合$lbl支($tz$rz合)');
+      if (_xingSet.contains('$tz$rz')) out.add('刑$lbl($tz$rz刑)');
+      if (_haiSet.contains('$tz$rz')) out.add('害$lbl($tz$rz害)');
+    }
+    return out;
+  }
+
+  Map<String, dynamic> _executeBaziLiuMonth(
+    Map<String, dynamic> ex,
+    int year,
+    int? month,
+  ) {
+    final dm = (ex['dayMaster'] as String?) ?? '';
+    final pillars = (ex['pillars'] as Map?)?.cast<String, dynamic>() ?? {};
+    final refs = <(String, String)>[
+      ('年柱', (pillars['year'] as String?) ?? ''),
+      ('月柱', (pillars['month'] as String?) ?? ''),
+      ('日柱', (pillars['day'] as String?) ?? ''),
+      ('时柱', (pillars['hour'] as String?) ?? ''),
+    ];
+    final months = month != null
+        ? [month.clamp(1, 12)]
+        : List<int>.generate(12, (i) => i + 1);
+    final items = <Map<String, dynamic>>[];
+    for (final mo in months) {
+      final ec = Solar.fromYmd(year, mo, 15).getLunar().getEightChar();
+      final mGz = ec.getMonth();
+      final inters = _gzInteractions(mGz, refs);
+      var score = 0;
+      for (final rel in inters) {
+        score += rel.contains('冲日柱') || rel.contains('冲月柱')
+            ? 3
+            : (rel.contains('冲') || rel.contains('刑') ? 2 : 1);
+      }
+      items.add({
+        'month': mo,
+        'label': '$year年$mo月',
+        'monthGz': mGz,
+        'ganShiShen': mGz.isNotEmpty && dm.isNotEmpty ? tenGodOf(dm, mGz[0]) : '',
+        'interactions': inters.take(5).toList(),
+        'activityScore': score,
+      });
+    }
+    final ranked = List<Map<String, dynamic>>.from(items)
+      ..sort((a, b) => (b['activityScore'] as int).compareTo(a['activityScore'] as int));
+    return {
+      'year': year,
+      'queriedMonth': month,
+      'keyMonths': ranked
+          .take(4)
+          .where((x) => (x['activityScore'] as int) > 0 || items.length == 1)
+          .map((x) => '${x["month"]}月(${x["monthGz"]}·${x["ganShiShen"]})')
+          .toList(),
+      'months': items,
+    };
+  }
+
+  Map<String, dynamic> _executeBaziLiuDay(
+    Map<String, dynamic> ex,
+    String? dateStr,
+    int days,
+  ) {
+    final dm = (ex['dayMaster'] as String?) ?? '';
+    final pillars = (ex['pillars'] as Map?)?.cast<String, dynamic>() ?? {};
+    final refs = <(String, String)>[
+      ('年柱', (pillars['year'] as String?) ?? ''),
+      ('月柱', (pillars['month'] as String?) ?? ''),
+      ('日柱', (pillars['day'] as String?) ?? ''),
+      ('时柱', (pillars['hour'] as String?) ?? ''),
+    ];
+    var base = referenceTime ?? DateTime.now();
+    if (dateStr != null && dateStr.trim().isNotEmpty) {
+      final m = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})').firstMatch(dateStr.trim());
+      if (m != null) {
+        base = DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!), int.parse(m.group(3)!));
+      }
+    }
+    const wds = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    final span = days.clamp(1, 14);
+    final list = <Map<String, dynamic>>[];
+    for (var i = 0; i < span; i++) {
+      final dt = base.add(Duration(days: i));
+      final ec = Solar.fromYmd(dt.year, dt.month, dt.day).getLunar().getEightChar();
+      final dGz = ec.getDay();
+      final dStr = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+      list.add({
+        'date': dStr,
+        'weekday': wds[(dt.weekday - 1).clamp(0, 6)],
+        'dayGz': dGz,
+        'dayGanShiShen': dGz.isNotEmpty && dm.isNotEmpty ? tenGodOf(dm, dGz[0]) : '',
+        'interactions': _gzInteractions(dGz, refs).take(5).toList(),
+      });
+    }
+    return {
+      'startDate': list.first['date'],
+      'daysCount': span,
+      'dayMaster': dm,
+      'days': list,
+    };
+  }
+
+  Map<String, dynamic> _executeBirthQiMen() {
+    final ex = baziExtras;
+    if (ex == null) return {'error': '缺少生辰数据，无法排终身奇门盘'};
+    final bd = (ex['birthdate'] as String?) ?? '';
+    final bt = (ex['birthtime'] as String?) ?? '';
+    final dm = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})$').firstMatch(bd.trim());
+    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(bt.trim());
+    if (dm == null || tm == null) {
+      return {'error': '终身奇门排盘需要完整公历出生日期与时辰'};
+    }
+    final dt = DateTime(
+      int.parse(dm.group(1)!),
+      int.parse(dm.group(2)!),
+      int.parse(dm.group(3)!),
+      int.parse(tm.group(1)!),
+      int.parse(tm.group(2)!),
+    );
+    final chart = QiMenRuleEngine.buildChart(
+      dateTime: dt,
+      gender: (ex['gender'] as String?) ?? gender,
+      isDestinyChart: true,
+    );
+    return {
+      'type': 'lifelong_birth_qimen',
+      'effectiveDateTime': chart['effectiveDateTime'],
+      'dunLabel': chart['dunLabel'],
+      'pillars': '${chart["yearGz"]} ${chart["monthGz"]} ${chart["dayGz"]} ${chart["hourGz"]}',
+      'zhiFuStar': chart['zhiFuStar'],
+      'zhiShiDoor': chart['zhiShiDoor'],
+      'globalPatterns': chart['globalPatterns'],
+      'yearGanRoots': QiMenRuleEngine.locateStem(chart, (chart['yearGan'] as String?) ?? '戊'),
+      'dayGanSelf': QiMenRuleEngine.locateStem(chart, (chart['dayGan'] as String?) ?? '戊'),
+      'hourGanOutcome': QiMenRuleEngine.locateStem(chart, (chart['hourGan'] as String?) ?? '戊'),
+    };
+  }
+
+  Map<String, dynamic> _executeZiWeiQualityChange(
+    Map<String, dynamic> ex,
+    String? palaceRole,
+  ) {
+    const outRules = <String, (String, String)>{
+      '禄+禄': ('禄出', '财情或好运向外流散，来得容易但留存弱'),
+      '禄+权': ('禄转权', '把优势转化为掌控力与扩张欲，需防透支'),
+      '禄+科': ('禄转科', '顺势沉淀为口碑、体面与专业名声'),
+      '禄+忌': ('禄转忌', '先得后失或由喜转忧，预期需留余量'),
+      '权+禄': ('权转禄', '凭实力担当与主导权顺利变现'),
+      '权+权': ('权出', '过度用力强控反致泄力疲惫'),
+      '权+科': ('权转科', '以专业方法与规则化解硬碰硬'),
+      '权+忌': ('权忌交战', '主导欲遇阻引发突发摩擦，忌硬扛'),
+      '科+禄': ('科转禄', '凭声誉、证书与专业认可顺势生财'),
+      '科+权': ('科转权', '由专业口碑升级为实质话语权'),
+      '科+科': ('科出', '过度求体面或解释过多反而稀释'),
+      '科+忌': ('科转忌', '文书、合约、评价易生纠葛与反复'),
+      '忌+禄': ('忌转禄', '执念压力中出现阶段缓冲但不除根'),
+      '忌+权': ('忌转权', '受压反弹强势突破，过程带碰撞感'),
+      '忌+科': ('忌转科', '遇卡点有解药，适合学习合规软着陆'),
+      '忌+忌': ('忌出', '压力到临界倾向抽离、换环境或重来'),
+    };
+    final qm = ZiWeiRuleEngine.computeQinTianMatrix(ex);
+    final rows = ((qm['matrix'] as List?) ?? const []).cast<Map>();
+    final filter = (palaceRole ?? '').trim().replaceAll('宫', '');
+    final findings = <Map<String, dynamic>>[];
+
+    String suffixOf(String tag) => tag.isNotEmpty ? tag[tag.length - 1] : '';
+
+    for (final row in rows) {
+      final pName = (row['palace'] as String?) ?? '';
+      if (filter.isNotEmpty && !pName.contains(filter)) continue;
+      final natals = ((row['natalSiHua'] as List?) ?? const []).cast<String>();
+      final outs = ((row['liXinSiHua'] as List?) ?? const []).cast<String>();
+      final ins = ((row['xiangXinSiHua'] as List?) ?? const []).cast<String>();
+      for (final nt in natals) {
+        for (final ot in outs) {
+          final key = '${suffixOf(nt)}+${suffixOf(ot)}';
+          final rule = outRules[key] ?? ('生年遇离心', '四化联动变化');
+          findings.add({
+            'palace': pName,
+            'ganZhi': row['ganZhi'],
+            'direction': '离心自化(↑)',
+            'combo': '$nt + $ot',
+            'rule': rule.$1,
+            'interpretation': rule.$2,
+          });
+        }
+        for (final it in ins) {
+          findings.add({
+            'palace': pName,
+            'ganZhi': row['ganZhi'],
+            'direction': '向心自化(↓)',
+            'combo': '$nt + $it',
+            'rule': '生年${suffixOf(nt)}遇向心${suffixOf(it)}',
+            'interpretation': '对宫能量主动引动本宫生年象，呈双向拉扯与呼应',
+          });
+        }
+      }
+    }
+    return {
+      'scope': filter.isEmpty ? '全盘十二宫' : filter,
+      'count': findings.length,
+      'qualityChanges': findings,
+    };
+  }
+
+  Map<String, dynamic> _executeZiWeiSameGroup(Map<String, dynamic> ex) {
+    final qm = ZiWeiRuleEngine.computeQinTianMatrix(ex);
+    final rows = ((qm['matrix'] as List?) ?? const []).cast<Map>();
+    final byZhi = <String, Map>{};
+    for (final r in rows) {
+      final gz = (r['ganZhi'] as String?) ?? '';
+      if (gz.length >= 2) byZhi[gz[1]] = r;
+    }
+
+    Map<String, List<String>> tagsByType(Map r) {
+      final mp = <String, List<String>>{};
+      for (final k in const ['natalSiHua', 'liXinSiHua', 'xiangXinSiHua']) {
+        for (final t in ((r[k] as List?) ?? const []).cast<String>()) {
+          if (t.isEmpty) continue;
+          final tp = t[t.length - 1];
+          (mp[tp] ??= []).add(t);
+        }
+      }
+      return mp;
+    }
+
+    final sameHits = <Map<String, dynamic>>[];
+    final axisHits = <Map<String, dynamic>>[];
+    final seen = <String>{};
+
+    for (final r in rows) {
+      final tm = tagsByType(r);
+      if (tm.containsKey('禄') && tm.containsKey('忌')) {
+        sameHits.add({
+          'group': '1-4同组(禄忌)',
+          'palace': r['palace'],
+          'stars': [...tm['禄']!, ...tm['忌']!],
+          'meaning': '物象与得失同宫交织，投入收获并存，遇岁运引动落差感强',
+        });
+      }
+      if (tm.containsKey('权') && tm.containsKey('科')) {
+        sameHits.add({
+          'group': '2-3同组(权科)',
+          'palace': r['palace'],
+          'stars': [...tm['权']!, ...tm['科']!],
+          'meaning': '功名与专业同宫共振，压力中凭专业或制度背书抬升',
+        });
+      }
+      final gz = (r['ganZhi'] as String?) ?? '';
+      if (gz.length < 2) continue;
+      final zi = ziweiZhis.indexOf(gz[1]);
+      if (zi < 0) continue;
+      final opp = byZhi[ziweiZhis[(zi + 6) % 12]];
+      if (opp == null) continue;
+      final p1 = r['palace'] as String? ?? '';
+      final p2 = opp['palace'] as String? ?? '';
+      final axKey = p1.compareTo(p2) <= 0 ? '$p1|$p2' : '$p2|$p1';
+      if (!seen.add(axKey)) continue;
+      final tm2 = tagsByType(opp);
+      if ((tm.containsKey('禄') && tm2.containsKey('忌')) ||
+          (tm.containsKey('忌') && tm2.containsKey('禄'))) {
+        axisHits.add({
+          'group': '1-4对宫成线(禄忌线)',
+          'axis': '$p1 ↔ $p2',
+          'meaning': '两宫成禄忌拉扯线，一边是机会愿景，一边是约束消耗',
+        });
+      }
+      if ((tm.containsKey('权') && tm2.containsKey('科')) ||
+          (tm.containsKey('科') && tm2.containsKey('权'))) {
+        axisHits.add({
+          'group': '2-3对宫成线(权科线)',
+          'axis': '$p1 ↔ $p2',
+          'meaning': '两宫成权科功名线，利于考核、平台认证与专业跃升',
+        });
+      }
+    }
+    return {
+      'samePalaceGroups': sameHits,
+      'oppositeAxisGroups': axisHits,
+      'summary': '同宫同组 ${sameHits.length} 处，对宫同组线 ${axisHits.length} 条',
+    };
+  }
+
+  Map<String, dynamic> _executeZiWeiStarImagery(
+    Map<String, dynamic> ex,
+    String palaceRole,
+  ) {
+    const coreImg = <String, String>{
+      '紫微': '统筹主导、资源调度与尊贵体面',
+      '天机': '谋划变动、策略思维与弹性应变',
+      '太阳': '公开影响、承担发散与先名后利',
+      '武曲': '刚毅执行、数字金融与务实变现',
+      '天同': '温和审美、内在舒适与慢节奏福气',
+      '廉贞': '秩序精密、边界感、桃花与执念',
+      '天府': '守成蓄库、包容稳健与风控底盘',
+      '太阴': '细腻蓄积、幕后沉淀与房产家庭',
+      '贪狼': '欲望人脉、才艺嗅觉与偏财风口',
+      '巨门': '口才深究、专业壁垒与防口舌心结',
+      '天相': '协调印信、契约体面与平台辅助',
+      '天梁': '庇荫规范、解厄监督与长辈专业缘',
+      '七杀': '决断开拓、高压破局与一线攻坚',
+      '破军': '破旧立新、重组消耗与阶段大转折',
+    };
+    final detail = ZiWeiRuleEngine.palaceDetail(ex, palaceRole);
+    final rawMain = ((detail['mainStars'] as List?) ?? const []).cast<Map>();
+    final borrowedMap = (detail['borrowedFromOpposite'] as Map?)?.cast<String, dynamic>();
+    final borrowedStars = ((borrowedMap?['stars'] as List?) ?? const []).cast<String>();
+    final zhi = (detail['zhi'] as String?) ?? '';
+    final starDetails = <Map<String, dynamic>>[
+      for (final item in rawMain)
+        {
+          'star': item['star'],
+          'brightness': item['brightness'] ?? ZiWeiRuleEngine.starBrightness((item['star'] as String?) ?? '', zhi),
+          'borrowedFromOpposite': false,
+          'imagery': coreImg[ZiWeiRuleEngine.stripSiHua((item['star'] as String?) ?? '')] ?? '',
+        },
+      if (rawMain.isEmpty)
+        for (final s in borrowedStars)
+          {
+            'star': s,
+            'brightness': ZiWeiRuleEngine.starBrightness(s, zhi),
+            'borrowedFromOpposite': true,
+            'imagery': coreImg[ZiWeiRuleEngine.stripSiHua(s)] ?? '',
+          },
+    ];
+    return {
+      'palace': detail['name'] ?? palaceRole,
+      'ganZhi': detail['ganZhi'],
+      'isEmptyPalace': detail['isEmptyMainStars'] == true,
+      'starDetails': starDetails,
+      'rawDetail': detail,
+    };
+  }
+
+  Map<String, dynamic> _executeZiWeiMonthOverlay(
+    Map<String, dynamic> ex,
+    int year,
+    int month,
+    String palaceRole,
+  ) {
+    final bd = (ex['birthdate'] as String?) ?? '1996-01-01';
+    final bt = (ex['birthtime'] as String?) ?? '12:00';
+    final dm = RegExp(r'^(\d{4})\D(\d{1,2})\D(\d{1,2})$').firstMatch(bd.trim());
+    final tm = RegExp(r'^(\d{1,2})\D(\d{1,2})').firstMatch(bt.trim());
+    final yB = dm != null ? int.parse(dm.group(1)!) : 1996;
+    final mB = dm != null ? int.parse(dm.group(2)!) : 1;
+    final dB = dm != null ? int.parse(dm.group(3)!) : 1;
+    final hB = tm != null ? int.parse(tm.group(1)!) : 12;
+    final lunarB = Solar.fromYmdHms(yB, mB, dB, hB, 0, 0).getLunar();
+    final lmonth = lunarB.getMonth().abs();
+    final hourZhiIdx = (hB == 23 || hB == 0) ? 0 : ((hB + 1) ~/ 2);
+
+    final lnGz = Solar.fromYmd(year, 6, 15).getLunar().getEightChar().getYear();
+    final lnMingIdx = ziweiZhis.indexOf(lnGz.length >= 2 ? lnGz[1] : '子');
+    final douJunIdx = ((lnMingIdx - (lmonth - 1) + hourZhiIdx) % 12 + 12) % 12;
+    final mClamped = month.clamp(1, 12);
+    final lyMingIdx = (douJunIdx + (mClamped - 1)) % 12;
+
+    var normRole = palaceRole.trim().replaceAll('宫', '');
+    if (normRole == '交友' || normRole == '奴仆') normRole = '仆役';
+    if (normRole == '命') normRole = '命宫';
+    final rIdx = ziweiPalaceOrder.indexOf(normRole);
+    final roleIdx = rIdx >= 0 ? rIdx : 0;
+    final targetZhiIdx = ((lyMingIdx - roleIdx) % 12 + 12) % 12;
+    final targetZhi = ziweiZhis[targetZhiIdx];
+    final palaces = ((ex['palaces'] as List?) ?? const []).cast<Map>();
+    final targetPal = palaces.firstWhere(
+      (p) => p['zhi'] == targetZhi,
+      orElse: () => palaces.isNotEmpty ? palaces.first : <String, dynamic>{},
+    );
+    final lnRole = ziweiPalaceOrder[((lnMingIdx - targetZhiIdx) % 12 + 12) % 12];
+
+    return {
+      'year': year,
+      'month': mClamped,
+      'liuNianGanZhi': lnGz,
+      'douJunZhi': ziweiZhis[douJunIdx],
+      'liuYueMingZhi': ziweiZhis[lyMingIdx],
+      'queriedRole': ziweiPalaceOrder[roleIdx],
+      'fourLayerOverlay': {
+        'zhi': targetZhi,
+        'ganZhi': targetPal['ganZhi'],
+        'liuYuePalace': ziweiPalaceOrder[roleIdx],
+        'liuNianPalace': lnRole,
+        'natalPalace': targetPal['name'],
+        'stars': targetPal['stars'] ?? const [],
+      },
+    };
+  }
+
+  Map<String, dynamic> _executeZiWeiSynastry(
+    Map<String, dynamic> selfZw,
+    int? year,
+  ) {
+    final p = partner;
+    if (p == null) return {'error': '当前未选择合盘对象'};
+
+    List<Map<String, dynamic>> flyStemInto(String stem, Map<String, dynamic> targetZw) {
+      final gIdx = ziweiGans.indexOf(stem);
+      if (gIdx < 0) return const [];
+      final sh = ziweiSiHuaTable[gIdx];
+      final targetPals = ((targetZw['palaces'] as List?) ?? const []).cast<Map>();
+      final out = <Map<String, dynamic>>[];
+      for (var k = 0; k < 4; k++) {
+        final star = sh[k];
+        for (final pal in targetPals) {
+          final pure = [
+            ...((pal['stars'] as List?) ?? const []).cast<String>(),
+            ...((pal['luckyStars'] as List?) ?? const []).cast<String>(),
+          ].map(ZiWeiRuleEngine.stripSiHua).toList();
+          if (pure.contains(star)) {
+            out.add({
+              'type': ziweiSiHuaLabels[k],
+              'star': star,
+              'intoPalace': pal['name'],
+              'intoGanZhi': pal['ganZhi'],
+            });
+            break;
+          }
+        }
+      }
+      return out;
+    }
+
+    final bd = (p.birthDate ?? '').trim();
+    final bt = (p.birthTime ?? '').trim();
+    if (bd.isNotEmpty && bt.isNotEmpty) {
+      final ptRes = ZiWeiEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': bd,
+        'birthtime': bt,
+        'gender': p.gender ?? '女',
+      });
+      final ptZw = ptRes.extras;
+      final selfPals = ((selfZw['palaces'] as List?) ?? const []).cast<Map>();
+      final ptPals = ((ptZw['palaces'] as List?) ?? const []).cast<Map>();
+
+      String ganOf(List<Map> pals, String role) {
+        for (final x in pals) {
+          if (x['name'] == role) return (x['gan'] as String?) ?? '';
+        }
+        return '';
+      }
+
+      final aToB = <String, dynamic>{};
+      final bToA = <String, dynamic>{};
+      final keyDynamics = <String>[];
+      for (final role in const ['命宫', '夫妻', '官禄', '财帛']) {
+        final flAB = flyStemInto(ganOf(selfPals, role), ptZw);
+        final flBA = flyStemInto(ganOf(ptPals, role), selfZw);
+        aToB[role] = flAB;
+        bToA[role] = flBA;
+        for (final f in flAB) {
+          if ((role == '命宫' || role == '夫妻') &&
+              const {'命宫', '夫妻', '田宅', '福德'}.contains(f['intoPalace']) &&
+              (f['type'] == '禄' || f['type'] == '忌')) {
+            keyDynamics.add('你$role化${f["type"]}(${f["star"]})入对方${f["intoPalace"]}');
+          }
+        }
+        for (final f in flBA) {
+          if ((role == '命宫' || role == '夫妻') &&
+              const {'命宫', '夫妻', '田宅', '福德'}.contains(f['intoPalace']) &&
+              (f['type'] == '禄' || f['type'] == '忌')) {
+            keyDynamics.add('对方$role化${f["type"]}(${f["star"]})入你${f["intoPalace"]}');
+          }
+        }
+      }
+
+      return {
+        'mode': 'full_double_chart',
+        'relation': p.relation,
+        'partnerName': p.displayLabel,
+        'partnerMingPalace': ptZw['mingPalace'],
+        'partnerBureau': ptZw['bureau'],
+        'selfToPartnerFlights': aToB,
+        'partnerToSelfFlights': bToA,
+        'keyDynamics': keyDynamics.take(8).toList(),
+        if (year != null)
+          'yearSync': {
+            'year': year,
+            'myLiuNianSpouse': ZiWeiRuleEngine.queryYearPalaceOverlay(selfZw, year, '夫妻')['forwardLiuNianPalace'],
+            'partnerLiuNianSpouse': ZiWeiRuleEngine.queryYearPalaceOverlay(ptZw, year, '夫妻')['forwardLiuNianPalace'],
+          },
+      };
+    }
+
+    final yr = p.birthYearOnly ?? (bd.length >= 4 ? int.tryParse(bd.substring(0, 4)) : null) ?? 1996;
+    final pyGz = Solar.fromYmd(yr, 6, 15).getLunar().getEightChar().getYear();
+    final stem = pyGz.isNotEmpty ? pyGz[0] : '甲';
+    return {
+      'mode': 'year_stem_synastry',
+      'relation': p.relation,
+      'partnerName': p.displayLabel,
+      'partnerYearGanZhi': pyGz,
+      'partnerYearSiHuaIntoSelf': flyStemInto(stem, selfZw),
+      'note': '对方未提供精确出生时辰，按对方生年干四化飞入你的本命十二宫评估核心牵引。',
+    };
+  }
 }

@@ -877,14 +877,15 @@ class TianfuHarnessOrchestrator {
       return '你是子平八字专职分析 Sub-Agent（上下文隔离运行，仅可调用八字工具）。\n'
           '严禁心算干支、十神、刑冲合会与岁运。请分轮调用工具获取确定性结果：\n'
           '- 原局问题：调 `bazi_analyze_flow`、`bazi_list_natal_pairs`，随后针对关键组合追调 `bazi_pair_effect` 与 `bazi_check_pattern_bingyao`。\n'
-          '- 流年/未来趋势：再加调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`。\n'
+          '- 流年/流月/流日：加调 `bazi_query_dayun(year)` 与 `bazi_query_liunian(year)`；问具体月份加调 `bazi_query_liumonth(year)`，问近期日期加调 `bazi_query_liuday`。\n'
           '${hasPartner ? '- 已挂载合盘对象：必须调用 `bazi_compatibility_compare` 核查双方干支合克与五行互补。\n' : ''}'
           '${hasMemory ? '- 请参照用户长期记忆中的前事信息交叉印证。\n' : ''}'
           '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），写清主干机制、过旺边界与一句把握度自评（严禁使用「命主」二字，全程用第二人称「你」；禁用 emoji，禁用“主判断/备选判断”总报告标题）。';
     }
     if (scope == 'ziwei') {
       return '你是紫微斗数北派钦天专职分析 Sub-Agent（上下文隔离运行，仅可调用紫微工具）。\n'
-          '严禁心算星曜与飞化。请先调用 `ziwei_qintian_overview`，若问题涉及具体年份，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 核查命宫、官禄、财帛、夫妻（必要时加查父母/田宅/疾厄）；若需要追踪执着点，加调 `ziwei_natal_flying_trigger`。\n'
+          '严禁心算星曜、庙旺与飞化。请先调用 `ziwei_qintian_overview`，并按需调用 `ziwei_quality_change`（自化质变）、`ziwei_same_group_effect`（1-4禄忌/2-3权科同组）与 `ziwei_get_star_imagery`（星曜庙旺象意）；若问题涉及具体年份，再并发调用 `ziwei_query_year_overlay(year, palace_role)` 核查命宫、官禄、财帛、夫妻，涉及月份可调 `ziwei_query_month_overlay(year, month, palace_role)`；若需要追踪执着点，加调 `ziwei_natal_flying_trigger`。\n'
+          '${hasPartner ? '- 已挂载合盘对象：必须调用 `ziwei_synastry_compare` 追踪双方宫干互飞四化。\n' : ''}'
           '工具调用完毕后，用平实克制的中文输出本波次独立推演卡片（250~450 字），交代三代双向叠宫、生年忌引动路径与一句把握度自评（严禁使用「命主」二字，全程用第二人称「你」；禁用 emoji，禁用总报告标题）。';
     }
     return '你是时家奇门遁甲专职决策 Sub-Agent（上下文隔离运行，仅可调用奇门工具）。\n'

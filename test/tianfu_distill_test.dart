@@ -1253,10 +1253,10 @@ void main() {
         }
       }
 
-      // 1. 确实发起了 3 轮独立 LLM 请求，且首轮真正传了 17 个 tools schema
+      // 1. 确实发起了 3 轮独立 LLM 请求，且首轮真正传了 24 个 tools schema
       expect(capturedBodies.length, 3);
       final sentTools = (capturedBodies[0]['tools'] as List);
-      expect(sentTools.length, 17);
+      expect(sentTools.length, 24);
 
       // 2. 第 2 轮请求必须带回第 1 轮 assistant(reasoning_content + tool_calls) 与 2 条真实 tool JSON
       final r2Msgs = (capturedBodies[1]['messages'] as List).cast<Map>();
@@ -1622,6 +1622,57 @@ void main() {
       expect(parsed.favorite, isTrue);
       expect(parsed.result.items.first.positionHint, '能量积极');
       expect(parsed.messages.length, 2);
+    });
+
+    test('v2.3.0: 流月/流日/终身奇门/紫微双人合盘/自化质变/同组象意/星曜象意工具全链路确定性验证', () {
+      final bz = BaziEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1996-09-01',
+        'birthtime': '04:00',
+        'gender': '男',
+      });
+      final zw = ZiWeiEngine().perform(variantKey: 'overall', inputs: {
+        'birthdate': '1996-09-01',
+        'birthtime': '04:00',
+        'gender': '男',
+      });
+      final reg = TianfuToolRegistry(
+        baziExtras: bz.extras,
+        ziweiExtras: zw.extras,
+        gender: '男',
+        partner: const PartnerSpec(
+          name: '测试对象',
+          relation: '伴侣',
+          gender: '女',
+          birthDate: '1997-04-12',
+          birthTime: '14:20',
+        ),
+      );
+
+      final lm = reg.execute('bazi_query_liumonth', {'year': 2027});
+      expect((lm['months'] as List).length, 12);
+
+      final ld = reg.execute('bazi_query_liuday', {'date': '2026-12-22', 'days': 3});
+      expect((ld['days'] as List).length, 3);
+
+      final bqm = reg.execute('qimen_birth_chart', {});
+      expect(bqm['type'], 'lifelong_birth_qimen');
+      expect((bqm['dunLabel'] as String).isNotEmpty, isTrue);
+
+      final zm = reg.execute('ziwei_query_month_overlay', {'year': 2027, 'month': 5, 'palace_role': '官禄'});
+      expect((zm['fourLayerOverlay'] as Map)['natalPalace'], isNotEmpty);
+
+      final qc = reg.execute('ziwei_quality_change', {});
+      expect(qc['qualityChanges'], isA<List>());
+
+      final sg = reg.execute('ziwei_same_group_effect', {});
+      expect((sg['summary'] as String), contains('同宫同组'));
+
+      final si = reg.execute('ziwei_get_star_imagery', {'palace_role': '夫妻'});
+      expect((si['starDetails'] as List).isNotEmpty, isTrue);
+
+      final syn = reg.execute('ziwei_synastry_compare', {'year': 2027});
+      expect(syn['mode'], 'full_double_chart');
+      expect((syn['yearSync'] as Map)['year'], 2027);
     });
   });
 }
